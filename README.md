@@ -56,6 +56,6 @@ Esta versión reorganiza por completo el proyecto en módulos independientes, co
 ## Compilación desde Terminal
 
 ```bash
-git clone [https://github.com/MrcoRmro/RellyFi.git](https://github.com/MrcoRmro/RellyFi.git)
+git clone https://github.com/MrcoRmro/RellyFi.git
 cd RellyFi
 ./gradlew assembleDebug
