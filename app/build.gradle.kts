@@ -17,6 +17,7 @@ android {
     defaultConfig {
         ndk {
             abiFilters.add("arm64-v8a")
+            abiFilters.add("armeabi-v7a")
         }
         applicationId = "com.sdm.music"
         minSdk = 24
