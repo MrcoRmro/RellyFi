@@ -16,14 +16,21 @@ android {
 
     defaultConfig {
         ndk {
-            abiFilters.add("arm64-v8a")
-            abiFilters.add("armeabi-v7a")
         }
         applicationId = "com.sdm.music"
         minSdk = 24
         targetSdk = 34
         versionCode = 3
         versionName = "V3.0"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = true
+        }
     }
 
     buildTypes {
@@ -87,6 +94,7 @@ dependencies {
 android.applicationVariants.configureEach {
     outputs.all {
         val outputImpl = this as com.android.build.gradle.internal.api.ApkVariantOutputImpl
-        outputImpl.outputFileName = "REllyFi ${versionName}.apk"
+        val abi = outputImpl.getFilter(com.android.build.VariantOutput.FilterType.ABI) ?: "universal"
+        outputImpl.outputFileName = "RellyFi-${versionName}-${abi}.apk"
     }
 }
