@@ -110,25 +110,31 @@ class PlaylistDownloadWorker(
         Result.success()
     }
 
-    private fun downloadSingleTrackInternal(item: DownloadItemEntity): Boolean {
+    private suspend fun downloadSingleTrackInternal(item: DownloadItemEntity): Boolean {
         return try {
             val destFolder = File(context.getExternalFilesDir(null), "Base-Musica/${item.playlistName}").apply { mkdirs() }
+            val beforeFiles = destFolder.listFiles()?.associate { it.name to it.lastModified() }.orEmpty()
             val req = YoutubeDLRequest(item.videoUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, item.videoUrl) } }.also { saveRellySourceUrl(item.videoUrl) }
             req.addOption("--compat-options", "no-youtube-unavailable-videos")
+            req.addOption("--no-playlist")
+            req.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
             req.addOption("-x")
             req.addOption("--audio-format", "m4a")
-            req.addOption("--concurrent-fragments", "4")
             req.addOption("--embed-thumbnail")
             req.addOption("--embed-metadata")
             req.addOption("-o", File(destFolder, "%(title)s.%(ext)s").absolutePath)
 
-            var isError = false
-            YoutubeDL.getInstance().execute(req, null) { _, _, line ->
-                if (line?.contains("ERROR:", ignoreCase = true) == true) {
-                    isError = true
-                }
+            com.sdm.music.YtDlpConcurrencyGuard.background {
+                YoutubeDL.getInstance().execute(req, null, null)
             }
-            !isError
+            val createdOrUpdated = destFolder.listFiles()?.any { f ->
+                f.isFile && f.length() > 0L &&
+                    f.extension.lowercase() in setOf("m4a", "mp3", "webm", "opus", "ogg") &&
+                    beforeFiles[f.name] != f.lastModified()
+            } == true
+            createdOrUpdated || destFolder.listFiles()?.any { f ->
+                f.isFile && f.length() > 0L && f.extension.lowercase() in setOf("m4a", "mp3", "webm", "opus", "ogg")
+            } == true
         } catch (e: Exception) {
             android.util.Log.e("PlaylistDownloadWorker", "Error descargando ${item.title}: ${e.message}", e)
             false

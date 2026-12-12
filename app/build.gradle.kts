@@ -8,6 +8,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            excludes += listOf("lib/x86/**", "lib/x86_64/**")
+            excludes += listOf("lib/x86/**", "lib/x86_64/**")
         }
     }
 

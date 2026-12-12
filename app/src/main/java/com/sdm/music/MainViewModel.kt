@@ -362,6 +362,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return ""
     }
 
+    private val singleDownloadMutex = kotlinx.coroutines.sync.Mutex()
+    private val activeFolderDownloads = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+
     // --- MOTOR DE DESCARGA SIMPLE (1x1) ---
     private suspend fun executeSingleDownload(url: String, playlistName: String) {
         try {
@@ -371,9 +374,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val req = YoutubeDLRequest(url).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, url) } }.also { saveRellySourceUrl(url) }
             req.addOption("--compat-options", "no-youtube-unavailable-videos")
+            req.addOption("--no-playlist")
+            req.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
             req.addOption("-x")
             req.addOption("--audio-format", "m4a")
-            req.addOption("--concurrent-fragments", "4")
             req.addOption("--embed-thumbnail")
             req.addOption("--embed-metadata")
             req.addOption("-o", File(destFolder, "%(title)s.%(ext)s").absolutePath)
@@ -416,24 +420,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun downloadSingleTrack(url: String, playlistName: String, onResult: (Boolean) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
+            val counter = activeFolderDownloads.computeIfAbsent(playlistName) { java.util.concurrent.atomic.AtomicInteger(0) }
+            counter.incrementAndGet()
+            val initMap = _downloadProgress.value.toMutableMap()
+            if ((initMap[playlistName] ?: 0f) <= 0f) {
+                initMap[playlistName] = 0.02f
+                _downloadProgress.value = initMap
+            }
             try {
-                var map = _downloadProgress.value.toMutableMap()
-                map[playlistName] = 0.01f
-                _downloadProgress.value = map
-
-                executeSingleDownload(url, playlistName)
-
-                map = _downloadProgress.value.toMutableMap()
-                map.remove(playlistName)
-                _downloadProgress.value = map
+                singleDownloadMutex.lock()
+                try {
+                    YtDlpConcurrencyGuard.foreground {
+                        executeSingleDownload(url, playlistName)
+                    }
+                } finally {
+                    singleDownloadMutex.unlock()
+                }
                 loadLocalMusic()
-
                 withContext(Dispatchers.Main) { onResult(true) }
             } catch (_: Exception) {
-                val cleanMap = _downloadProgress.value.toMutableMap()
-                cleanMap.remove(playlistName)
-                _downloadProgress.value = cleanMap
                 withContext(Dispatchers.Main) { onResult(false) }
+            } finally {
+                if (counter.decrementAndGet() <= 0) {
+                    activeFolderDownloads.remove(playlistName)
+                    val cleanMap = _downloadProgress.value.toMutableMap()
+                    cleanMap.remove(playlistName)
+                    _downloadProgress.value = cleanMap
+                }
             }
         }
     }
