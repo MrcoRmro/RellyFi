@@ -116,8 +116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun resolveYoutubeChannelArtist(ytUrl: String): String = withContext(Dispatchers.IO) {
         try {
-            val req = YoutubeDLRequest(ytUrl).also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, ytUrl) } }.also { saveRellySourceUrl(ytUrl) }.apply {
-                addOption("--extractor-args", "youtube:player_client=android,web")
+            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, ytUrl) } }.also { saveRellySourceUrl(ytUrl) }.apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--skip-download")
@@ -364,13 +363,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- MOTOR DE DESCARGA SIMPLE (1x1) ---
-    private fun executeSingleDownload(url: String, playlistName: String) {
+    private suspend fun executeSingleDownload(url: String, playlistName: String) {
         try {
+            MiApp.awaitReady()
             val destFolder = File(getApplication<Application>().getExternalFilesDir(null), "Base-Musica/$playlistName")
             if (!destFolder.exists()) destFolder.mkdirs()
 
-            val req = YoutubeDLRequest(url).also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, url) } }.also { saveRellySourceUrl(url) }
-            req.addOption("--extractor-args", "youtube:player_client=android,web")
+            val req = YoutubeDLRequest(url).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, url) } }.also { saveRellySourceUrl(url) }
             req.addOption("--compat-options", "no-youtube-unavailable-videos")
             req.addOption("-x")
             req.addOption("--audio-format", "m4a")
@@ -402,9 +401,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _downloadProgress.value = currentMap
             }
         } catch (e: Exception) {
+            val rawMsg = e.message.orEmpty()
+            val cleanError = rawMsg.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+                ?: rawMsg.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
+                ?: "Error desconocido"
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(getApplication(), "MOTOR DICE: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(getApplication(), "MOTOR DICE: $cleanError", android.widget.Toast.LENGTH_LONG).show()
             }
+            throw e
         }
     }
 
@@ -423,7 +429,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loadLocalMusic()
 
                 withContext(Dispatchers.Main) { onResult(true) }
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                val cleanMap = _downloadProgress.value.toMutableMap()
+                cleanMap.remove(playlistName)
+                _downloadProgress.value = cleanMap
+                withContext(Dispatchers.Main) { onResult(false) }
+            }
         }
     }
 

@@ -57,6 +57,7 @@ class PlaylistDownloadWorker(
             val appCtx = context.applicationContext as android.app.Application
             YoutubeDL.getInstance().init(appCtx)
             FFmpeg.getInstance().init(appCtx)
+            com.sdm.music.MiApp.awaitReady()
         } catch (e: Exception) { }
 
         // Recuperación ante fallos: Si se cerró la app o falló el proceso,
@@ -112,8 +113,7 @@ class PlaylistDownloadWorker(
     private fun downloadSingleTrackInternal(item: DownloadItemEntity): Boolean {
         return try {
             val destFolder = File(context.getExternalFilesDir(null), "Base-Musica/${item.playlistName}").apply { mkdirs() }
-            val req = YoutubeDLRequest(item.videoUrl).also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, item.videoUrl) } }.also { saveRellySourceUrl(item.videoUrl) }
-            req.addOption("--extractor-args", "youtube:player_client=android,web")
+            val req = YoutubeDLRequest(item.videoUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, item.videoUrl) } }.also { saveRellySourceUrl(item.videoUrl) }
             req.addOption("--compat-options", "no-youtube-unavailable-videos")
             req.addOption("-x")
             req.addOption("--audio-format", "m4a")

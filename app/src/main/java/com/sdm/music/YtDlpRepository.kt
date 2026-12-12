@@ -108,7 +108,7 @@ class YtDlpRepository(private val context: Context) {
         var playlistTitle = "Playlist Descargada"
         try {
             ensureInitialized()
-            val request = YoutubeDLRequest(playlistUrl).also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, playlistUrl) } }.also { saveRellySourceUrl(playlistUrl) }
+            val request = YoutubeDLRequest(playlistUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, playlistUrl) } }.also { saveRellySourceUrl(playlistUrl) }
             request.addOption("--dump-json")
             request.addOption("--flat-playlist") // Rápida lectura sin descargar
             request.addOption("--no-warnings")
@@ -148,7 +148,7 @@ class YtDlpRepository(private val context: Context) {
     suspend fun getStreamUrl(videoId: String): String = withContext(Dispatchers.IO) {
         try {
             ensureInitialized()
-            val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId")
+            val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId").applySensitiveBypass()
             request.addOption("--dump-json")
             request.addOption("--no-warnings")
             request.addOption("--ignore-errors")
@@ -189,7 +189,7 @@ class YtDlpRepository(private val context: Context) {
                 var channelTitle = cleanArtist
                 var avatarUrl = ""
 
-                val reqSearch = YoutubeDLRequest(searchUrl).apply {
+                val reqSearch = YoutubeDLRequest(searchUrl).applySensitiveBypass().apply {
                     addOption("--dump-json")
                     addOption("--flat-playlist")
                     addOption("--playlist-end", "5")
@@ -253,7 +253,7 @@ class YtDlpRepository(private val context: Context) {
                 }
 
                 if (avatarUrl.isBlank()) {
-                    val reqCh = YoutubeDLRequest(baseChannel).apply {
+                    val reqCh = YoutubeDLRequest(baseChannel).applySensitiveBypass().apply {
                         addOption("--dump-single-json")
                         addOption("--flat-playlist")
                         addOption("--playlist-end", "1")
@@ -345,7 +345,7 @@ class YtDlpRepository(private val context: Context) {
 
     private fun fetchFlatEntries(targetUrl: String, limit: Int = 0, isPlaylistList: Boolean = false): List<YtEntry> {
         val list = mutableListOf<YtEntry>()
-        val req = YoutubeDLRequest(targetUrl).apply {
+        val req = YoutubeDLRequest(targetUrl).applySensitiveBypass().apply {
             addOption("--dump-json")
             addOption("--flat-playlist")
             if (limit > 0) {
@@ -474,7 +474,7 @@ class YtDlpRepository(private val context: Context) {
                 ensureInitialized()
                 val searchUrl = "https://www.youtube.com/results?search_query=" +
                     java.net.URLEncoder.encode(cleanQuery, "UTF-8") + "&sp=EgIQAg%253D%253D"
-                val req = YoutubeDLRequest(searchUrl).apply {
+                val req = YoutubeDLRequest(searchUrl).applySensitiveBypass().apply {
                     addOption("--dump-json")
                     addOption("--flat-playlist")
                     addOption("--playlist-end", "6")

@@ -20,8 +20,8 @@ android {
         applicationId = "com.sdm.music"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "V3.0"
+        versionCode = 4
+        versionName = "V3.0.1"
     }
 
     splits {

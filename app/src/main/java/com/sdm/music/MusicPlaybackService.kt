@@ -399,8 +399,7 @@ class MusicPlaybackService : Service() {
             val targetIndex = currentIndex
             streamResolveJob = serviceScope.launch(Dispatchers.IO) {
                 val directUrl = try {
-                    val req = YoutubeDLRequest(ytUrl).also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, ytUrl) } }.also { saveRellySourceUrl(ytUrl) }.apply {
-                        addOption("--extractor-args", "youtube:player_client=android,web")
+                    val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, ytUrl) } }.also { saveRellySourceUrl(ytUrl) }.apply {
                         addOption("--no-playlist")
                         addOption("--no-warnings")
                         addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")

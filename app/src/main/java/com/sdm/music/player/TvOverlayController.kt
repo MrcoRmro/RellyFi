@@ -369,8 +369,7 @@ class TvOverlayController(
                     return@launch
                 }
 
-                val req = YoutubeDLRequest(targetUrl).apply {
-                    addOption("--extractor-args", "youtube:player_client=android,web")
+                val req = YoutubeDLRequest(targetUrl).applySensitiveBypass().apply {
                     addOption("--no-playlist")
                     addOption("-f", "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best[ext=mp4]")
                     addOption("--merge-output-format", "mp4")

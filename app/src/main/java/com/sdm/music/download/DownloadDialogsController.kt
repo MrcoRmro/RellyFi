@@ -180,8 +180,7 @@ class DownloadDialogsController(
         getCachedStreams(ytUrl)?.audioUrl?.let { return@withContext it }
 
         try {
-            val req = YoutubeDLRequest(ytUrl).apply {
-                addOption("--extractor-args", "youtube:player_client=android,web")
+            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
@@ -211,8 +210,7 @@ class DownloadDialogsController(
         getCachedStreams(ytUrl)?.videoUrl?.let { return@withContext it }
 
         try {
-            val req = YoutubeDLRequest(ytUrl).apply {
-                addOption("--extractor-args", "youtube:player_client=android,web")
+            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("-f", "bestvideo[height<=480][ext=mp4]/bestvideo[height<=480]/best[height<=480]/best")
@@ -340,8 +338,7 @@ class DownloadDialogsController(
 
         scope.launch(Dispatchers.IO) {
             try {
-                val req = YoutubeDLRequest(ytUrl).apply {
-                    addOption("--extractor-args", "youtube:player_client=android,web")
+                val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().apply {
                     addOption("--no-playlist")
                     addOption("-f", "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best[ext=mp4]")
                     addOption("--merge-output-format", "mp4")

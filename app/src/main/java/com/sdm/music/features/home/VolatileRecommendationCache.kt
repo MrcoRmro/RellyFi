@@ -127,12 +127,11 @@ class VolatileRecommendationCache(
 
     private fun downloadYtDlp(ytUrl: String, id: String, dest: File): Boolean {
         return try {
-            val req = YoutubeDLRequest(ytUrl).apply {
-                addOption("--extractor-args", "youtube:player_client=android,web")
+            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--no-part")
-                addOption("-f", "bestaudio[ext=m4a]/bestaudio")
+                addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
                 addOption("-o", dest.absolutePath)
             }
             YoutubeDL.getInstance().execute(req, procId(id), null)
