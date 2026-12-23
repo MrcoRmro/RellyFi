@@ -287,7 +287,10 @@ class DownloadDialogsController(
                         loadLocalMusic()
 
                         val audioFiles = destFolder.listFiles { file ->
-                            file.isFile && (file.extension.equals("m4a", true) ||
+                            file.isFile &&
+                                !file.name.contains(".temp.", true) && (
+                                file.extension.equals("mp4", true) ||
+                                file.extension.equals("m4a", true) ||
                                 file.extension.equals("mp3", true) ||
                                 file.extension.equals("webm", true))
                         }?.sortedByDescending { it.lastModified() }
@@ -320,10 +323,20 @@ class DownloadDialogsController(
         if (!isAutoDownloadVideoEnabled() || ytUrl.isEmpty()) return
 
         val latestAudio = destFolder.listFiles { file ->
-            file.isFile && (file.extension.equals("m4a", true) ||
-                            file.extension.equals("mp3", true) ||
-                            file.extension.equals("webm", true))
+            file.isFile &&
+                !file.name.contains(".temp.", true) && (
+                file.extension.equals("mp4", true) ||
+                file.extension.equals("m4a", true) ||
+                file.extension.equals("mp3", true) ||
+                file.extension.equals("webm", true))
         }?.maxByOrNull { it.lastModified() } ?: return
+
+        if (latestAudio.extension.equals("mp4", true)) {
+            if (isTvMode()) {
+                mainHandler.post { loadVideoForCurrentTrack() }
+            }
+            return
+        }
 
         val exactBaseName = latestAudio.nameWithoutExtension
         val videosDir = File(activity.getExternalFilesDir(null), "Base-Videos").apply { mkdirs() }
@@ -345,7 +358,9 @@ class DownloadDialogsController(
                     addOption("--concurrent-fragments", "4")
                     addOption("-o", outputFile.absolutePath)
                 }
-                YoutubeDL.getInstance().execute(req, null, null)
+                com.sdm.music.YtDlpConcurrencyGuard.background {
+                    YoutubeDL.getInstance().execute(req, null, null)
+                }
             } catch (_: Exception) {
                 if (outputFile.exists() && outputFile.length() == 0L) outputFile.delete()
             } finally {

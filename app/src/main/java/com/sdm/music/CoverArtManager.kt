@@ -112,7 +112,7 @@ class CoverArtManager(
         }
 
         val audioFiles = folder.listFiles { f ->
-            f.isFile && f.extension.lowercase() in setOf("mp3", "m4a", "opus", "ogg", "flac", "wav")
+            f.isFile && f.extension.lowercase() in setOf("mp4", "mp3", "m4a", "opus", "ogg", "flac", "wav")
         }?.sortedBy { it.name } ?: emptyList()
 
         for (file in audioFiles.take(4)) {
@@ -219,7 +219,12 @@ class CoverArtManager(
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
-            val bytes = retriever.embeddedPicture ?: return null
+            val bytes = retriever.embeddedPicture
+            if (bytes == null) {
+                return if (file.extension.equals("mp4", ignoreCase = true)) {
+                    retriever.getFrameAtTime(2_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } else null
+            }
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             opts.inSampleSize = calculateInSampleSize(opts, sizePx, sizePx)

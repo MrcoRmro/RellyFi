@@ -1977,8 +1977,10 @@ class MainActivity : AppCompatActivity() {
         if (!isDynamicThemeEnabled) return
         val currentPath = playlistActual.getOrNull(currentIndex)
         val videoFile = if (currentPath != null && !currentPath.startsWith("LIVE_STREAM|") && !currentPath.startsWith("PENDING_YT|")) {
-            val baseName = File(currentPath).nameWithoutExtension
-            File(getExternalFilesDir(null), "Base-Videos/$baseName.mp4").takeIf { it.exists() }
+            val directFile = File(currentPath)
+            val baseName = directFile.nameWithoutExtension
+            directFile.takeIf { it.isFile && it.extension.lowercase() in setOf("mp4", "mkv", "mov", "3gp") }
+                ?: File(getExternalFilesDir(null), "Base-Videos/$baseName.mp4").takeIf { it.exists() }
         } else {
             val titleClean = txtTitle.text.toString()
                 .replace(Regex("""[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"""), "")

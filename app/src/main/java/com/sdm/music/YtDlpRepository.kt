@@ -13,60 +13,67 @@ import org.json.JSONObject
 
 class YtDlpRepository(private val context: Context) {
 
-    private var isUpdating = false
+    companion object {
+        @Volatile private var engineInitialized = false
+        private const val STREAM_CACHE_TTL_MS = 20L * 60L * 1000L
+        private val streamUrlCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+    }
 
-    @OptIn(DelicateCoroutinesApi::class)
     private fun ensureInitialized() {
-        try {
-            val appCtx = context.applicationContext as android.app.Application
-            YoutubeDL.getInstance().init(appCtx)
-            FFmpeg.getInstance().init(appCtx)
-            if (!isUpdating) {
-                isUpdating = true
-                GlobalScope.launch(Dispatchers.IO) {
-                    try { YoutubeDL.getInstance().updateYoutubeDL(appCtx) } catch (e: Exception) {}
-                }
+        if (engineInitialized) return
+        synchronized(YtDlpRepository::class.java) {
+            if (engineInitialized) return
+            try {
+                val appCtx = context.applicationContext as android.app.Application
+                YoutubeDL.getInstance().init(appCtx)
+                FFmpeg.getInstance().init(appCtx)
+                engineInitialized = true
+            } catch (e: Exception) {
+                throw Exception("InitError: ${e.message}")
             }
-        } catch (e: Exception) {
-            throw Exception("InitError: ${e.message}")
         }
     }
 
-    suspend fun searchYoutube(query: String, maxResults: Int = 1): List<Map<String, String>> = withContext(Dispatchers.IO) {
-        val results = mutableListOf<Map<String, String>>()
+    suspend fun searchYoutube(query: String, maxResults: Int = 1): List<YtEntry> = withContext(Dispatchers.IO) {
+        val fast = YouTubeInnerTubeClient.searchVideos(query, maxResults)
+        if (fast.isNotEmpty()) return@withContext fast
+
+        val results = mutableListOf<YtEntry>()
         try {
             ensureInitialized()
-            // Búsqueda normal para cuando el usuario escribe en la barra de búsqueda
             val request = YoutubeDLRequest("ytsearch$maxResults:$query")
             request.addOption("--dump-json")
-            request.addOption("--flat-playlist") // OPTIMIZACIÓN EXTREMA DE VELOCIDAD
+            request.addOption("--flat-playlist")
             request.addOption("--no-warnings")
             request.addOption("--ignore-errors")
 
-            val response = YoutubeDL.getInstance().execute(request, null, null)
-            val lines = response.out.split("\n") 
-            for (line in lines) {
+            val response = YtDlpConcurrencyGuard.foreground {
+                YoutubeDL.getInstance().execute(request, null, null)
+            }
+            for (line in response.out.split("\n")) {
                 if (line.isNotBlank() && line.startsWith("{")) {
                     try {
                         val data = JSONObject(line)
                         val id = data.optString("id", "")
                         val title = data.optString("title", "Desconocido")
-                        var thumb = data.optString("thumbnail", "")
-                        if (data.has("thumbnails")) {
-                            val thumbsArray = data.getJSONArray("thumbnails")
-                            if (thumbsArray.length() > 0) thumb = thumbsArray.getJSONObject(thumbsArray.length() - 1).optString("url", thumb)
+                        var thumb = extractBestThumb(data)
+                        if (thumb.isBlank() && id.length == 11) {
+                            thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
                         }
                         if (id.isNotEmpty()) results.add(mapOf("id" to id, "title" to title, "thumbnail" to thumb))
-                    } catch (e: Exception) {}
+                    } catch (_: Exception) {}
                 }
             }
-        } catch (e: Exception) {}
+        } catch (_: Exception) {}
         results
     }
 
     // Búsqueda rápida de recomendaciones usando ytsearch (flat-playlist + dump-json)
-    suspend fun getSongRecommendations(query: String, limit: Int = 12): List<Map<String, String>> = withContext(Dispatchers.IO) {
-        val results = mutableListOf<Map<String, String>>()
+    suspend fun getSongRecommendations(query: String, limit: Int = 12): List<YtEntry> = withContext(Dispatchers.IO) {
+        val fast = YouTubeInnerTubeClient.searchVideos(query, limit)
+        if (fast.isNotEmpty()) return@withContext fast
+
+        val results = mutableListOf<YtEntry>()
         try {
             ensureInitialized()
             val request = YoutubeDLRequest("ytsearch$limit:$query")
@@ -75,21 +82,21 @@ class YtDlpRepository(private val context: Context) {
             request.addOption("--no-warnings")
             request.addOption("--ignore-errors")
 
-            val response = YoutubeDL.getInstance().execute(request, null, null)
-            val lines = response.out.split("\n") 
-            for (line in lines) {
+            val response = YtDlpConcurrencyGuard.background {
+                YoutubeDL.getInstance().execute(request, null, null)
+            }
+            for (line in response.out.split("\n")) {
                 if (line.isNotBlank() && line.startsWith("{")) {
                     try {
                         val data = JSONObject(line)
                         val id = data.optString("id", "")
                         val title = data.optString("title", "Desconocido")
-                        var thumb = data.optString("thumbnail", "")
-                        if (data.has("thumbnails")) {
-                            val thumbsArray = data.getJSONArray("thumbnails")
-                            if (thumbsArray.length() > 0) thumb = thumbsArray.getJSONObject(thumbsArray.length() - 1).optString("url", thumb)
+                        var thumb = extractBestThumb(data)
+                        if (thumb.isBlank() && id.length == 11) {
+                            thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
                         }
                         if (id.isNotEmpty()) results.add(mapOf("id" to id, "title" to title, "thumbnail" to thumb))
-                    } catch (e: Exception) {}
+                    } catch (_: Exception) {}
                 }
             }
         } catch (e: Exception) {
@@ -103,32 +110,30 @@ class YtDlpRepository(private val context: Context) {
     }
 
     // Extracción ultra rápida de lista de reproducción sin descargar audio
-    suspend fun extractPlaylistTracks(playlistUrl: String): Pair<String, List<Map<String, String>>> = withContext(Dispatchers.IO) {
-        val tracks = mutableListOf<Map<String, String>>()
+    suspend fun extractPlaylistTracks(playlistUrl: String): Pair<String, List<YtEntry>> = withContext(Dispatchers.IO) {
+        val fast = YouTubeInnerTubeClient.fetchPlaylist(playlistUrl)
+        if (fast.second.isNotEmpty()) return@withContext fast
+
+        val tracks = mutableListOf<YtEntry>()
         var playlistTitle = "Playlist Descargada"
         try {
             ensureInitialized()
-            val request = YoutubeDLRequest(playlistUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, playlistUrl) } }.also { saveRellySourceUrl(playlistUrl) }
+            val request = YoutubeDLRequest(playlistUrl)
             request.addOption("--dump-json")
-            request.addOption("--flat-playlist") // Rápida lectura sin descargar
+            request.addOption("--flat-playlist")
             request.addOption("--no-warnings")
             request.addOption("--ignore-errors")
 
-            val response = YoutubeDL.getInstance().execute(request, null, null)
-            val lines = response.out.split("\n")
-            for (line in lines) {
+            val response = YtDlpConcurrencyGuard.foreground {
+                YoutubeDL.getInstance().execute(request, null, null)
+            }
+            for (line in response.out.split("\n")) {
                 if (line.isNotBlank() && line.startsWith("{")) {
                     try {
                         val data = JSONObject(line)
                         val id = data.optString("id", "")
                         val title = data.optString("title", "Pista Desconocida")
-                        var thumb = data.optString("thumbnail", "")
-                        if (data.has("thumbnails")) {
-                            val thumbsArray = data.getJSONArray("thumbnails")
-                            if (thumbsArray.length() > 0) {
-                                thumb = thumbsArray.getJSONObject(thumbsArray.length() - 1).optString("url", thumb)
-                            }
-                        }
+                        val thumb = extractBestThumb(data)
                         val pTitle = data.optString("playlist_title", "")
                         if (pTitle.isNotBlank() && playlistTitle == "Playlist Descargada") {
                             playlistTitle = pTitle
@@ -136,7 +141,7 @@ class YtDlpRepository(private val context: Context) {
                         if (id.isNotEmpty()) {
                             tracks.add(mapOf("id" to id, "title" to title, "thumbnail" to thumb))
                         }
-                    } catch (e: Exception) {}
+                    } catch (_: Exception) {}
                 }
             }
         } catch (e: Exception) {
@@ -146,18 +151,33 @@ class YtDlpRepository(private val context: Context) {
     }
 
     suspend fun getStreamUrl(videoId: String): String = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        streamUrlCache[videoId]?.let { (cachedUrl, ts) ->
+            if (now - ts < STREAM_CACHE_TTL_MS && cachedUrl.startsWith("http")) {
+                return@withContext cachedUrl
+            }
+        }
         try {
             ensureInitialized()
             val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId").applySensitiveBypass()
-            request.addOption("--dump-json")
+            request.addOption("--no-playlist")
             request.addOption("--no-warnings")
-            request.addOption("--ignore-errors")
-            request.addOption("-f", "bestaudio/best")
-            
-            val response = YoutubeDL.getInstance().execute(request, null, null)
-            val data = JSONObject(response.out.split("\n")?.first() ?: "")
-            data.optString("url", "")
-        } catch (e: Exception) { "" }
+            request.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+            request.addOption("-g")
+
+            val response = YtDlpConcurrencyGuard.foreground {
+                YoutubeDL.getInstance().execute(request, null, null)
+            }
+            val url = response.out.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
+                .orEmpty()
+            if (url.isNotEmpty()) {
+                if (streamUrlCache.size > 200) streamUrlCache.clear()
+                streamUrlCache[videoId] = Pair(url, now)
+            }
+            url
+        } catch (_: Exception) { "" }
     }
 
     private val channelCacheDir by lazy {
@@ -181,105 +201,113 @@ class YtDlpRepository(private val context: Context) {
             }
 
             try {
+                val fastChannel = YouTubeInnerTubeClient.resolveArtistChannel(cleanArtist)
+                if (fastChannel != null) {
+                    saveChannelCache(cacheFile, fastChannel)
+                    return@withContext fastChannel
+                }
+
                 ensureInitialized()
-                val searchUrl = "https://www.youtube.com/results?search_query=" +
-                    java.net.URLEncoder.encode(cleanArtist, "UTF-8") + "&sp=EgIQAg%253D%253D"
+                val result = YtDlpConcurrencyGuard.foreground {
+                    val searchUrl = "https://www.youtube.com/results?search_query=" +
+                        java.net.URLEncoder.encode(cleanArtist, "UTF-8") + "&sp=EgIQAg%253D%253D"
 
-                var channelUrl = ""
-                var channelTitle = cleanArtist
-                var avatarUrl = ""
+                    var channelUrl = ""
+                    var channelTitle = cleanArtist
+                    var avatarUrl = ""
 
-                val reqSearch = YoutubeDLRequest(searchUrl).applySensitiveBypass().apply {
-                    addOption("--dump-json")
-                    addOption("--flat-playlist")
-                    addOption("--playlist-end", "5")
-                    addOption("--no-warnings")
-                    addOption("--ignore-errors")
-                }
-                val respSearch = YoutubeDL.getInstance().execute(reqSearch, null, null)
-                for (line in respSearch.out.split("\n")) {
-                    if (line.isBlank() || !line.startsWith("{")) continue
-                    val obj = JSONObject(line)
-                    val u = obj.optString("url", "").ifBlank { obj.optString("webpage_url", "") }
-                    if (u.contains("youtube.com/@") || u.contains("youtube.com/channel/") || u.contains("youtube.com/c/")) {
-                        channelUrl = u
-                        channelTitle = obj.optString("title", "").ifBlank { obj.optString("uploader", cleanArtist) }
-                        avatarUrl = extractBestThumb(obj)
-                        break
-                    }
-                }
-
-                if (channelUrl.isBlank()) {
-                    val reqFallback = YoutubeDLRequest("ytsearch1:$cleanArtist").apply {
+                    val reqSearch = YoutubeDLRequest(searchUrl).apply {
                         addOption("--dump-json")
                         addOption("--flat-playlist")
+                        addOption("--playlist-end", "5")
                         addOption("--no-warnings")
                         addOption("--ignore-errors")
                     }
-                    val respFb = YoutubeDL.getInstance().execute(reqFallback, null, null)
-                    val firstLine = respFb.out.split("\n").firstOrNull { it.trim().startsWith("{") }
-                    if (firstLine != null) {
-                        val obj = JSONObject(firstLine)
-                        channelUrl = obj.optString("uploader_url", "").ifBlank { obj.optString("channel_url", "") }
-                        channelTitle = obj.optString("uploader", "").ifBlank { obj.optString("channel", cleanArtist) }
-                    }
-                }
-
-                if (channelUrl.isBlank()) return@withContext null
-
-                val baseChannel = channelUrl.trimEnd('/')
-                    .removeSuffix("/videos")
-                    .removeSuffix("/playlists")
-                    .removeSuffix("/releases")
-                    .removeSuffix("/streams")
-                    .removeSuffix("/featured")
-
-                val rawUploads = fetchFlatEntries("$baseChannel/videos", limit = 0, isPlaylistList = false).toMutableList()
-                if (rawUploads.isEmpty()) {
-                    rawUploads.addAll(fetchFlatEntries("$baseChannel/streams", limit = 0, isPlaylistList = false))
-                }
-                val seenVideoIds = HashSet<String>()
-                val uploads = rawUploads.filter { entry ->
-                    val id = entry["id"].orEmpty()
-                    id.isNotEmpty() && seenVideoIds.add(id)
-                }
-
-                val rawReleases = fetchFlatEntries("$baseChannel/releases", limit = 0, isPlaylistList = true)
-                val rawPlaylists = fetchFlatEntries("$baseChannel/playlists", limit = 0, isPlaylistList = true)
-                val seenPlaylistKeys = HashSet<String>()
-                val playlists = (rawReleases + rawPlaylists).filter { entry ->
-                    val key = entry["id"].orEmpty().ifBlank { entry["url"].orEmpty() }
-                    key.isNotEmpty() && seenPlaylistKeys.add(key)
-                }
-
-                if (avatarUrl.isBlank()) {
-                    val reqCh = YoutubeDLRequest(baseChannel).applySensitiveBypass().apply {
-                        addOption("--dump-single-json")
-                        addOption("--flat-playlist")
-                        addOption("--playlist-end", "1")
-                        addOption("--no-warnings")
-                        addOption("--ignore-errors")
-                    }
-                    val respCh = try { YoutubeDL.getInstance().execute(reqCh, null, null).out } catch (_: Exception) { "" }
-                    val jsonLine = respCh.split("\n").firstOrNull { it.trim().startsWith("{") }
-                    if (jsonLine != null) {
-                        val chObj = JSONObject(jsonLine)
-                        avatarUrl = extractBestThumb(chObj)
-                        if (channelTitle == cleanArtist) {
-                            channelTitle = chObj.optString("uploader", "").ifBlank { chObj.optString("title", cleanArtist) }
+                    val respSearch = YoutubeDL.getInstance().execute(reqSearch, null, null)
+                    for (line in respSearch.out.split("\n")) {
+                        if (line.isBlank() || !line.startsWith("{")) continue
+                        val obj = JSONObject(line)
+                        val u = obj.optString("url", "").ifBlank { obj.optString("webpage_url", "") }
+                        if (u.contains("youtube.com/@") || u.contains("youtube.com/channel/") || u.contains("youtube.com/c/")) {
+                            channelUrl = u
+                            channelTitle = obj.optString("title", "").ifBlank { obj.optString("uploader", cleanArtist) }
+                            avatarUrl = extractBestThumb(obj)
+                            break
                         }
                     }
-                }
 
-                val result = YouTubeArtistChannel(
-                    artistQuery = cleanArtist,
-                    channelTitle = channelTitle,
-                    channelUrl = baseChannel,
-                    avatarUrl = avatarUrl,
-                    uploads = uploads,
-                    playlists = playlists
-                )
-                saveChannelCache(cacheFile, result)
+                    if (channelUrl.isBlank()) {
+                        val reqFallback = YoutubeDLRequest("ytsearch1:$cleanArtist").apply {
+                            addOption("--dump-json")
+                            addOption("--flat-playlist")
+                            addOption("--no-warnings")
+                            addOption("--ignore-errors")
+                        }
+                        val respFb = YoutubeDL.getInstance().execute(reqFallback, null, null)
+                        val firstLine = respFb.out.split("\n").firstOrNull { it.trim().startsWith("{") }
+                        if (firstLine != null) {
+                            val obj = JSONObject(firstLine)
+                            channelUrl = obj.optString("uploader_url", "").ifBlank { obj.optString("channel_url", "") }
+                            channelTitle = obj.optString("uploader", "").ifBlank { obj.optString("channel", cleanArtist) }
+                        }
+                    }
+
+                    if (channelUrl.isBlank()) return@foreground null
+
+                    val baseChannel = channelUrl.trimEnd(Char(47))
+                        .removeSuffix("/videos")
+                        .removeSuffix("/playlists")
+                        .removeSuffix("/releases")
+                        .removeSuffix("/streams")
+                        .removeSuffix("/featured")
+
+                    val rawUploads = fetchFlatEntries("$baseChannel/videos", limit = 40, isPlaylistList = false).toMutableList()
+                    if (rawUploads.isEmpty()) {
+                        rawUploads.addAll(fetchFlatEntries("$baseChannel/streams", limit = 30, isPlaylistList = false))
+                    }
+                    val seenVideoIds = HashSet<String>()
+                    val uploads = rawUploads.filter { entry ->
+                        val id = entry["id"].orEmpty()
+                        id.isNotEmpty() && seenVideoIds.add(id)
+                    }
+
+                    val rawReleases = fetchFlatEntries("$baseChannel/releases", limit = 20, isPlaylistList = true)
+                    val rawPlaylists = fetchFlatEntries("$baseChannel/playlists", limit = 20, isPlaylistList = true)
+                    val seenPlaylistKeys = HashSet<String>()
+                    val playlists = (rawReleases + rawPlaylists).filter { entry ->
+                        val key = entry["id"].orEmpty().ifBlank { entry["url"].orEmpty() }
+                        key.isNotEmpty() && seenPlaylistKeys.add(key)
+                    }
+
+                    if (avatarUrl.isBlank()) {
+                        val reqCh = YoutubeDLRequest(baseChannel).apply {
+                            addOption("--dump-single-json")
+                            addOption("--flat-playlist")
+                            addOption("--playlist-end", "1")
+                            addOption("--no-warnings")
+                            addOption("--ignore-errors")
+                        }
+                        val respCh = try { YoutubeDL.getInstance().execute(reqCh, null, null).out } catch (_: Exception) { "" }
+                        val jsonLine = respCh.split("\n").firstOrNull { it.trim().startsWith("{") }
+                        if (jsonLine != null) {
+                            val chObj = JSONObject(jsonLine)
+                            avatarUrl = extractBestThumb(chObj)
+                            if (channelTitle == cleanArtist) {
+                                channelTitle = chObj.optString("uploader", "").ifBlank { chObj.optString("title", cleanArtist) }
+                            }
+                        }
+                    }
+
+                    YouTubeArtistChannel(
+                        artistQuery = cleanArtist,
+                        channelTitle = channelTitle,
+                        channelUrl = baseChannel,
+                        avatarUrl = avatarUrl,
+                        uploads = uploads,
+                        playlists = playlists
+                    )
+                }
+                if (result != null) saveChannelCache(cacheFile, result)
                 result
             } catch (_: Exception) {
                 parseCachedChannel(cleanArtist, cacheFile)
@@ -289,9 +317,13 @@ class YtDlpRepository(private val context: Context) {
     suspend fun extractChannelPlaylistItems(playlistUrl: String, limit: Int = 0): List<YtEntry> =
         withContext(Dispatchers.IO) {
             if (playlistUrl.isBlank()) return@withContext emptyList()
+            val fast = YouTubeInnerTubeClient.fetchPlaylist(playlistUrl, limit).second
+            if (fast.isNotEmpty()) return@withContext fast
             try {
                 ensureInitialized()
-                fetchFlatEntries(playlistUrl, limit, isPlaylistList = false)
+                YtDlpConcurrencyGuard.foreground {
+                    fetchFlatEntries(playlistUrl, if (limit > 0) limit else 50, isPlaylistList = false)
+                }
             } catch (_: Exception) {
                 emptyList()
             }
@@ -345,7 +377,7 @@ class YtDlpRepository(private val context: Context) {
 
     private fun fetchFlatEntries(targetUrl: String, limit: Int = 0, isPlaylistList: Boolean = false): List<YtEntry> {
         val list = mutableListOf<YtEntry>()
-        val req = YoutubeDLRequest(targetUrl).applySensitiveBypass().apply {
+        val req = YoutubeDLRequest(targetUrl).apply {
             addOption("--dump-json")
             addOption("--flat-playlist")
             if (limit > 0) {
@@ -468,66 +500,37 @@ class YtDlpRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             val cleanQuery = query.trim()
             if (cleanQuery.isEmpty()) return@withContext emptyList()
+            val fast = YouTubeInnerTubeClient.searchChannels(cleanQuery, maxResults)
+            if (fast.isNotEmpty()) return@withContext fast
+
             val channels = mutableListOf<YtEntry>()
             val seenUrls = HashSet<String>()
             try {
                 ensureInitialized()
-                val searchUrl = "https://www.youtube.com/results?search_query=" +
-                    java.net.URLEncoder.encode(cleanQuery, "UTF-8") + "&sp=EgIQAg%253D%253D"
-                val req = YoutubeDLRequest(searchUrl).applySensitiveBypass().apply {
-                    addOption("--dump-json")
-                    addOption("--flat-playlist")
-                    addOption("--playlist-end", "6")
-                    addOption("--no-warnings")
-                    addOption("--ignore-errors")
-                }
-                val resp = YoutubeDL.getInstance().execute(req, null, null)
-                for (line in resp.out.split("\n")) {
-                    if (line.isBlank() || !line.startsWith("{")) continue
-                    try {
-                        val obj = JSONObject(line)
-                        val rawUrl = obj.optString("url", "").ifBlank { obj.optString("webpage_url", "") }
-                        if (rawUrl.contains("youtube.com/@") || rawUrl.contains("youtube.com/channel/") || rawUrl.contains("youtube.com/c/")) {
-                            val cleanUrl = rawUrl.removeSuffix("/")
-                            if (seenUrls.add(cleanUrl.lowercase())) {
-                                val title = obj.optString("title", "").ifBlank { obj.optString("uploader", cleanQuery) }
-                                val avatar = extractBestThumb(obj)
-                                channels.add(
-                                    mapOf(
-                                        "title" to title,
-                                        "url" to cleanUrl,
-                                        "thumbnail" to avatar
-                                    )
-                                )
-                                if (channels.size >= maxResults) break
-                            }
-                        }
-                    } catch (_: Exception) {}
-                }
-
-                if (channels.isEmpty()) {
-                    val reqFb = YoutubeDLRequest("ytsearch2:$cleanQuery").apply {
+                YtDlpConcurrencyGuard.foreground {
+                    val searchUrl = "https://www.youtube.com/results?search_query=" +
+                        java.net.URLEncoder.encode(cleanQuery, "UTF-8") + "&sp=EgIQAg%253D%253D"
+                    val req = YoutubeDLRequest(searchUrl).apply {
                         addOption("--dump-json")
                         addOption("--flat-playlist")
+                        addOption("--playlist-end", "6")
                         addOption("--no-warnings")
                         addOption("--ignore-errors")
                     }
-                    val respFb = YoutubeDL.getInstance().execute(reqFb, null, null)
-                    for (line in respFb.out.split("\n")) {
+                    val resp = YoutubeDL.getInstance().execute(req, null, null)
+                    for (line in resp.out.split("\n")) {
                         if (line.isBlank() || !line.startsWith("{")) continue
                         try {
                             val obj = JSONObject(line)
-                            val chUrl = obj.optString("uploader_url", "").ifBlank { obj.optString("channel_url", "") }.removeSuffix("/")
-                            val chName = obj.optString("uploader", "").ifBlank { obj.optString("channel", "") }
-                            if (chUrl.isNotBlank() && chName.isNotBlank() && seenUrls.add(chUrl.lowercase())) {
-                                channels.add(
-                                    mapOf(
-                                        "title" to chName,
-                                        "url" to chUrl,
-                                        "thumbnail" to ""
-                                    )
-                                )
-                                if (channels.size >= maxResults) break
+                            val rawUrl = obj.optString("url", "").ifBlank { obj.optString("webpage_url", "") }
+                            if (rawUrl.contains("youtube.com/@") || rawUrl.contains("youtube.com/channel/") || rawUrl.contains("youtube.com/c/")) {
+                                val cleanUrl = rawUrl.removeSuffix("/")
+                                if (seenUrls.add(cleanUrl.lowercase())) {
+                                    val title = obj.optString("title", "").ifBlank { obj.optString("uploader", cleanQuery) }
+                                    val avatar = extractBestThumb(obj)
+                                    channels.add(mapOf("title" to title, "url" to cleanUrl, "thumbnail" to avatar))
+                                    if (channels.size >= maxResults) break
+                                }
                             }
                         } catch (_: Exception) {}
                     }

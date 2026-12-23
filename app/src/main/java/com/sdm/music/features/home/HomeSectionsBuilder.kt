@@ -95,7 +95,7 @@ class HomeSectionsBuilder(
                 }
 
                 val count = folder.listFiles { f ->
-                    f.isFile && f.extension.lowercase() in setOf("mp3", "m4a", "opus", "ogg", "flac", "wav")
+                    f.isFile && f.extension.lowercase() in setOf("mp4", "mp3", "m4a", "opus", "ogg", "flac", "wav")
                 }?.size ?: 0
 
                 info.addView(TextView(context).apply {

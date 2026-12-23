@@ -161,6 +161,9 @@ class TvOverlayController(
         }
 
         val audioFile = File(songPath)
+        if (audioFile.isFile && audioFile.length() > 0L && audioFile.extension.lowercase() in videoExts) {
+            return audioFile
+        }
         val baseName = audioFile.nameWithoutExtension
         val parentDir = audioFile.parentFile
 

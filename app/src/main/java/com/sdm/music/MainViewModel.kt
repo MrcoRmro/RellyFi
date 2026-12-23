@@ -375,9 +375,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val req = YoutubeDLRequest(url).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, url) } }.also { saveRellySourceUrl(url) }
             req.addOption("--compat-options", "no-youtube-unavailable-videos")
             req.addOption("--no-playlist")
-            req.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-            req.addOption("-x")
-            req.addOption("--audio-format", "m4a")
+            req.addOption("-f", "best[height<=480][ext=mp4]/best[ext=mp4]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best")
+            req.addOption("--merge-output-format", "mp4")
             req.addOption("--embed-thumbnail")
             req.addOption("--embed-metadata")
             req.addOption("-o", File(destFolder, "%(title)s.%(ext)s").absolutePath)
@@ -386,8 +385,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var convertTick = 0f
 
             YoutubeDL.getInstance().execute(req, null) { progress, _, line ->
-                val text = line?.lowercase() ?: ""
-                if (progress >= 99f || text.contains("[extractaudio]")) {
+                val text = line.lowercase()
+                if (progress >= 99f || text.contains("[merger]") || text.contains("[embedthumbnail]") || text.contains("[metadata]")) {
                     isConverting = true
                 }
 

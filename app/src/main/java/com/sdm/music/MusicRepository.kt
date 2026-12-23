@@ -14,7 +14,10 @@ class MusicRepository(context: Context) {
         baseFolder.listFiles()?.forEach { folder ->
             if (folder.isDirectory) {
                 val songs = folder.listFiles { file ->
-                    file.isFile && (
+                    file.isFile &&
+                        !file.name.contains(".temp.", true) &&
+                        !Regex("""\.f\d+\.mp4$""", RegexOption.IGNORE_CASE).containsMatchIn(file.name) && (
+                        file.name.endsWith(".mp4", true) ||
                         file.name.endsWith(".mp3", true) ||
                         file.name.endsWith(".m4a", true) ||
                         file.name.endsWith(".webm", true)
@@ -24,7 +27,10 @@ class MusicRepository(context: Context) {
             }
         }
         val rootSongs = baseFolder.listFiles { file ->
-            file.isFile && (
+            file.isFile &&
+                !file.name.contains(".temp.", true) &&
+                !Regex("""\.f\d+\.mp4$""", RegexOption.IGNORE_CASE).containsMatchIn(file.name) && (
+                file.name.endsWith(".mp4", true) ||
                 file.name.endsWith(".mp3", true) ||
                 file.name.endsWith(".m4a", true) ||
                 file.name.endsWith(".webm", true)

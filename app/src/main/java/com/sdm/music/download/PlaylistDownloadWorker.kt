@@ -117,9 +117,8 @@ class PlaylistDownloadWorker(
             val req = YoutubeDLRequest(item.videoUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, item.videoUrl) } }.also { saveRellySourceUrl(item.videoUrl) }
             req.addOption("--compat-options", "no-youtube-unavailable-videos")
             req.addOption("--no-playlist")
-            req.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-            req.addOption("-x")
-            req.addOption("--audio-format", "m4a")
+            req.addOption("-f", "best[height<=480][ext=mp4]/best[ext=mp4]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best")
+            req.addOption("--merge-output-format", "mp4")
             req.addOption("--embed-thumbnail")
             req.addOption("--embed-metadata")
             req.addOption("-o", File(destFolder, "%(title)s.%(ext)s").absolutePath)
@@ -129,11 +128,11 @@ class PlaylistDownloadWorker(
             }
             val createdOrUpdated = destFolder.listFiles()?.any { f ->
                 f.isFile && f.length() > 0L &&
-                    f.extension.lowercase() in setOf("m4a", "mp3", "webm", "opus", "ogg") &&
+                    f.extension.lowercase() in setOf("mp4", "m4a", "mp3", "webm", "opus", "ogg") &&
                     beforeFiles[f.name] != f.lastModified()
             } == true
             createdOrUpdated || destFolder.listFiles()?.any { f ->
-                f.isFile && f.length() > 0L && f.extension.lowercase() in setOf("m4a", "mp3", "webm", "opus", "ogg")
+                f.isFile && f.length() > 0L && f.extension.lowercase() in setOf("mp4", "m4a", "mp3", "webm", "opus", "ogg")
             } == true
         } catch (e: Exception) {
             android.util.Log.e("PlaylistDownloadWorker", "Error descargando ${item.title}: ${e.message}", e)

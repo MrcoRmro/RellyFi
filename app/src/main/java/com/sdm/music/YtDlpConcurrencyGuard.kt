@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object YtDlpConcurrencyGuard {
     const val STARTUP_DELAY_MS = 1800L
-    private const val MAX_FOREGROUND_WAIT_MS = 8_000L
+    private const val MAX_FOREGROUND_WAIT_MS = 30_000L
     private const val POLL_MS = 150L
 
     @Volatile private var semaphore = Semaphore(2)
