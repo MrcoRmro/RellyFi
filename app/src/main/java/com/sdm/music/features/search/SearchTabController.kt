@@ -86,6 +86,7 @@ class SearchTabController(
                 v.songsListVerticalContainer.markSkipMonoTree()
                 v.songsListVerticalContainer.removeAllViews()
                 v.txtFolderTitle.text = "Resultados"
+                v.btnPlaylistFavorite.visibility = View.GONE
                 v.btnSelectMode.visibility = View.GONE
                 v.btnDeleteSelected.visibility = View.GONE
 

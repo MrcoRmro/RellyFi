@@ -182,6 +182,7 @@ class MainActivity : AppCompatActivity() {
     
     private lateinit var txtFoldersHeader: TextView
     private lateinit var txtFolderTitle: TextView
+    private lateinit var btnPlaylistFavorite: RadialLikeButton
     private lateinit var btnBackFolder: Button
     private lateinit var btnSelectMode: Button
     private lateinit var btnDeleteSelected: ImageButton
@@ -292,13 +293,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val isStream = songPath.startsWith("LIVE_STREAM|") || songPath.startsWith("PENDING_YT|")
-            if (isStream) {
-                val rawTitle = songPath.split("|").getOrNull(2).orEmpty()
-                val estaEnFavs = mapPlaylists["Mi favs"]?.any { it.contains(rawTitle, ignoreCase = true) } == true
-                btnFavRadial.setLikedState(estaEnFavs)
-            } else {
-                btnFavRadial.setLikedState(viewModel.isSongLiked(songPath))
-            }
+            syncCurrentTrackFavoriteButton()
 
             if (::nowPlayingSheet.isInitialized) {
                 val playing = musicService?.isPlaying() == true
@@ -2219,9 +2214,19 @@ class MainActivity : AppCompatActivity() {
                 searchInput.text.clear()
                 playlistSongsContainer.visibility = View.GONE
                 scrollFoldersView.visibility = View.VISIBLE
+                btnPlaylistFavorite.visibility = View.GONE
                 btnSelectMode.visibility = View.GONE
                 btnDeleteSelected.visibility = View.GONE
                 if (::selectionActionsScroll.isInitialized) selectionActionsScroll.visibility = View.GONE
+            }
+        }
+        btnPlaylistFavorite = RadialLikeButton(this).apply {
+            isToolbarPillMode = true
+            lockLikedOnTap = true
+            contentDescription = "Playlist de favoritos predeterminada"
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(36)).apply {
+                setMargins(0, 0, dp(6), 0)
             }
         }
         btnSelectMode = Button(this).apply {
@@ -2315,7 +2320,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(4), dp(2), dp(4), dp(10))
         }
-        topBarFolder.addView(btnBackFolder); topBarFolder.addView(txtFolderTitle); topBarFolder.addView(btnSelectMode)
+        topBarFolder.addView(btnBackFolder); topBarFolder.addView(txtFolderTitle); topBarFolder.addView(btnPlaylistFavorite); topBarFolder.addView(btnSelectMode)
         songsListVerticalContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         playlistSongsContainer.addView(topBarFolder)
         playlistSongsContainer.addView(selectionActionsScroll)
@@ -3225,10 +3230,11 @@ class MainActivity : AppCompatActivity() {
         if (!::nowPlayingSheet.isInitialized) return
         val p = progress.coerceIn(0f, 1f)
         val miniFill = expressiveMiniSurfaceFill(t)
-        val expandedFill = m3SurfaceElevated(t)
+        val (expandedTop, expandedBottom) = expressiveExpandedPlayerSurfaceColors(t)
         val blendFraction = (p / 0.35f).coerceIn(0f, 1f)
-        val fill = ColorUtils.blendARGB(miniFill, expandedFill, blendFraction)
-        nowPlayingSheet.updateSurfaceAppearance(fill, Color.TRANSPARENT, p)
+        val fillTop = ColorUtils.blendARGB(miniFill, expandedTop, blendFraction)
+        val fillBottom = ColorUtils.blendARGB(miniFill, expandedBottom, blendFraction)
+        nowPlayingSheet.updateSurfaceAppearance(fillTop, fillBottom, Color.TRANSPARENT, p)
     }
 
     private var artistChannelControllerInstance: ArtistChannelController? = null
@@ -3387,27 +3393,10 @@ class MainActivity : AppCompatActivity() {
     }
 
 
-    private val playlistsController by lazy {
+    private val playlistsController: PlaylistsController by lazy {
         PlaylistsController(
             activity = this,
-            views = {
-                PlaylistsViews(
-                    foldersContainer = playlistFoldersContainer,
-                    btnCrearPlaylist = btnCrearPlaylist,
-                    txtFoldersHeader = txtFoldersHeader,
-                    txtFolderTitle = txtFolderTitle,
-                    songsListVerticalContainer = songsListVerticalContainer,
-                    btnSelectMode = btnSelectMode,
-                    selectionActionsScroll = selectionActionsScroll,
-                    btnSelectAll = btnSelectAll,
-                    btnAddSelectedToPlaylist = btnAddSelectedToPlaylist,
-                    btnRenameSelected = btnRenameSelected,
-                    btnDeleteSelected = btnDeleteSelected,
-                    btnBackFolder = btnBackFolder,
-                    scrollFoldersView = scrollFoldersView,
-                    playlistSongsContainer = playlistSongsContainer
-                )
-            },
+            views = { buildPlaylistsViews() },
             theme = { currentTheme },
             coverArtManager = { coverArtManager },
             getBaseMusicDirectory = { getBaseMusicDirectory() },
@@ -3457,7 +3446,11 @@ class MainActivity : AppCompatActivity() {
             loadCoverListAsync = { path, img -> loadCoverListAsync(path, img) },
             isTvMode = { isTvMode },
             reloadTvVideo = { loadVideoForCurrentTrack() },
-            markFavButtonLiked = { btnFavRadial.setLikedState(true) }
+            markFavButtonLiked = { btnFavRadial.setLikedState(true) },
+            onDefaultFavoritesChanged = {
+                playlistsController.invalidateLibraryCache()
+                syncCurrentTrackFavoriteButton()
+            }
         )
     }
 
@@ -3785,11 +3778,26 @@ class MainActivity : AppCompatActivity() {
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
+    private fun syncCurrentTrackFavoriteButton() {
+        if (!::btnFavRadial.isInitialized) return
+        val songPath = playlistActual.getOrNull(currentIndex) ?: return
+        val isStream = songPath.startsWith("LIVE_STREAM|") || songPath.startsWith("PENDING_YT|")
+        if (isStream) {
+            val rawTitle = songPath.split("|").getOrNull(2).orEmpty()
+            val favName = MusicRepository.getActiveFavoritesPlaylistName(this@MainActivity)
+            val estaEnFavs = mapPlaylists[favName]?.any { it.contains(rawTitle, ignoreCase = true) } == true
+            btnFavRadial.setLikedState(estaEnFavs)
+        } else {
+            btnFavRadial.setLikedState(viewModel.isSongLiked(songPath))
+        }
+    }
+
     private fun buildPlaylistsViews(): PlaylistsViews = PlaylistsViews(
         foldersContainer = playlistFoldersContainer,
         btnCrearPlaylist = btnCrearPlaylist,
         txtFoldersHeader = txtFoldersHeader,
         txtFolderTitle = txtFolderTitle,
+        btnPlaylistFavorite = btnPlaylistFavorite,
         songsListVerticalContainer = songsListVerticalContainer,
         btnSelectMode = btnSelectMode,
         selectionActionsScroll = selectionActionsScroll,
@@ -3820,6 +3828,7 @@ class MainActivity : AppCompatActivity() {
             onLoopChanged = { updateLoopToolbarButton(currentTheme) },
             currentTitle = { if (::txtTitle.isInitialized) txtTitle.text?.toString().orEmpty() else null },
             getMapPlaylists = { mapPlaylists },
+            getFavoritesPlaylistName = { MusicRepository.getActiveFavoritesPlaylistName(this) },
             updateQueueUi = { q -> if (::queueAdapter.isInitialized) queueAdapter.updateList(q) else precargarCaratulasCola(q) },
             expandPlayerSheet = { if (::nowPlayingSheet.isInitialized) nowPlayingSheet.expand() },
             updateMiniProgress = { if (::nowPlayingSheet.isInitialized) nowPlayingSheet.updateMiniProgress(it) },

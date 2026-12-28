@@ -26,6 +26,7 @@ class PlaylistsViews(
     val btnCrearPlaylist: View,
     val txtFoldersHeader: View,
     val txtFolderTitle: TextView,
+    val btnPlaylistFavorite: RadialLikeButton,
     val songsListVerticalContainer: LinearLayout,
     val btnSelectMode: TextView,
     val selectionActionsScroll: View,
@@ -71,7 +72,8 @@ class PlaylistsController(
     private val loadCoverListAsync: (String, ImageView) -> Unit,
     private val isTvMode: () -> Boolean,
     private val reloadTvVideo: () -> Unit,
-    private val markFavButtonLiked: () -> Unit
+    private val markFavButtonLiked: () -> Unit,
+    private val onDefaultFavoritesChanged: () -> Unit = {}
 ) {
 
     private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
@@ -253,6 +255,18 @@ class PlaylistsController(
         // Actualizar cabecera y barra de selección de carpeta abierta
         v.txtFolderTitle.setTextColor(ink)
         v.txtFolderTitle.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        v.btnPlaylistFavorite.apply {
+            themeColors = t
+            isToolbarPillMode = true
+            lockLikedOnTap = true
+            applyFrostedGlassSurface(
+                view = this,
+                t = t,
+                dp = ::dp,
+                cornerDp = 18f,
+                fillColor = m3SurfaceContainer(t)
+            )
+        }
         (v.btnBackFolder as? TextView)?.apply {
             applyFrostedGlassSurface(
                 view = this,
@@ -465,10 +479,12 @@ class PlaylistsController(
                     val new = File(getBaseMusicDirectory(), nuevo)
                     if (old.exists()) {
                         old.renameTo(new)
+                        MusicRepository.handlePlaylistRenamed(activity, folderName, nuevo)
                         loadLocalMusic()
                         if (getCurrentPlaylistName() == folderName) {
                             onCurrentPlaylistRenamed(folderName, nuevo)
                         }
+                        onDefaultFavoritesChanged()
                     }
                 }
                 dlg.dismiss()
@@ -485,8 +501,10 @@ class PlaylistsController(
                         }
                     }
                     f.deleteRecursively()
+                    MusicRepository.handlePlaylistDeleted(activity, folderName)
                     loadLocalMusic()
                     onFolderDeleted(folderName)
+                    onDefaultFavoritesChanged()
                 }
                 dlg.dismiss()
             },
@@ -528,6 +546,30 @@ class PlaylistsController(
         folderSelectedSongs.clear()
 
         v.txtFolderTitle.text = folderName
+        v.btnPlaylistFavorite.apply {
+            visibility = View.VISIBLE
+            val tHeader = theme()
+            themeColors = tHeader
+            isToolbarPillMode = true
+            lockLikedOnTap = true
+            applyFrostedGlassSurface(
+                view = this,
+                t = tHeader,
+                dp = ::dp,
+                cornerDp = 18f,
+                fillColor = m3SurfaceContainer(tHeader)
+            )
+            setLikedState(MusicRepository.isDefaultFavoritesPlaylist(activity, folderName), animate = false)
+            onClickAction = {
+                MusicRepository.setDefaultFavoritesPlaylist(activity, folderName)
+                onDefaultFavoritesChanged()
+                Toast.makeText(
+                    activity,
+                    "Playlist de favoritos predeterminada: $folderName",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
         v.songsListVerticalContainer.markSkipMonoTree()
         v.songsListVerticalContainer.removeAllViews()
         v.btnSelectMode.visibility = if (lista.isEmpty()) View.GONE else View.VISIBLE
@@ -767,7 +809,8 @@ class PlaylistsController(
                 .filter { !it.startsWith(".") && !it.equals(folderName, ignoreCase = true) }
                 .toMutableList()
             if (targetPlaylists.isEmpty()) {
-                listOf("Mi favs", "Para Entrenar", "Música Relax").forEach { defName ->
+                val defaultFavName = MusicRepository.getActiveFavoritesPlaylistName(activity)
+                listOf(defaultFavName, "Para Entrenar", "Música Relax").distinct().forEach { defName ->
                     if (!defName.equals(folderName, ignoreCase = true)) targetPlaylists.add(defName)
                 }
             }
@@ -780,6 +823,7 @@ class PlaylistsController(
                 items = targetPlaylists
             ) { which ->
                 val destPlaylist = targetPlaylists[which]
+                val activeFavName = MusicRepository.getActiveFavoritesPlaylistName(activity)
                 val songsToCopy = folderSelectedSongs.toList()
                 var copiedCount = 0
 
@@ -787,10 +831,8 @@ class PlaylistsController(
                     addSongToPlaylist(songPath, destPlaylist) { success ->
                         if (success) {
                             copiedCount++
-                            if (destPlaylist.contains("fav", ignoreCase = true) || destPlaylist.contains("gustas", ignoreCase = true)) {
-                                if (!isSongLiked(songPath)) {
-                                    toggleLike(songPath)
-                                }
+                            if (destPlaylist.equals(activeFavName, ignoreCase = true)) {
+                                onDefaultFavoritesChanged()
                             }
                         }
                         if (copiedCount == songsToCopy.size) {
@@ -936,9 +978,12 @@ class PlaylistsController(
         val playlistNames = getPlaylistNames().filter { !it.startsWith(".") }.toMutableList()
 
         if (playlistNames.isEmpty()) {
-            playlistNames.add("Mi favs")
-            playlistNames.add("Para Entrenar")
-            playlistNames.add("Música Relax")
+            playlistNames.add(MusicRepository.getActiveFavoritesPlaylistName(activity))
+            listOf("Para Entrenar", "Música Relax").forEach { fallback ->
+                if (!playlistNames.any { it.equals(fallback, ignoreCase = true) }) {
+                    playlistNames.add(fallback)
+                }
+            }
         }
 
         showM3ExpressiveItemsDialog(
@@ -949,15 +994,13 @@ class PlaylistsController(
             items = playlistNames
         ) { which ->
             val selectedPlaylist = playlistNames[which]
+            val activeFavName = MusicRepository.getActiveFavoritesPlaylistName(activity)
             addSongToPlaylist(songPath, selectedPlaylist) { success ->
                 if (success) {
                     Toast.makeText(activity, "Agregada a $selectedPlaylist", Toast.LENGTH_SHORT).show()
 
-                    if (selectedPlaylist.contains("fav", ignoreCase = true) || selectedPlaylist.contains("gustas", ignoreCase = true)) {
-                        if (!isSongLiked(songPath)) {
-                            toggleLike(songPath)
-                            markFavButtonLiked()
-                        }
+                    if (selectedPlaylist.equals(activeFavName, ignoreCase = true)) {
+                        onDefaultFavoritesChanged()
                     }
                 } else {
                     Toast.makeText(activity, "Error al agregar archivo", Toast.LENGTH_SHORT).show()
@@ -1005,9 +1048,10 @@ class PlaylistsController(
         audioFilesCache?.let { return it }
         val seenNames = HashSet<String>()
         val result = mutableListOf<File>()
+        val favPlaylistName = MusicRepository.getActiveFavoritesPlaylistName(activity)
         val orderedFolders = getMapPlaylists().entries
             .filter { !it.key.startsWith(".") }
-            .sortedBy { if (it.key.equals("Mi favs", ignoreCase = true)) 1 else 0 }
+            .sortedBy { if (it.key.equals(favPlaylistName, ignoreCase = true)) 1 else 0 }
         for ((_, paths) in orderedFolders) {
             for (path in paths) {
                 if (path.startsWith("LIVE_STREAM|") || path.startsWith("PENDING_YT|")) continue

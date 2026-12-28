@@ -236,8 +236,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun isSongLiked(path: String): Boolean {
-        val name = path.substringAfterLast("/")
-        return _playlists.value["Mi favs"]?.any { it.endsWith(name) } == true
+        val fileName = File(path).name
+        if (fileName.isBlank()) return false
+        val favName = MusicRepository.getActiveFavoritesPlaylistName(getApplication())
+        val songsInFav = _playlists.value[favName] ?: return musicRepo.isSongLiked(path)
+        return songsInFav.any { File(it).name == fileName }
     }
 
     fun addSongToPlaylist(songPath: String, playlistName: String, onResult: (Boolean) -> Unit) {

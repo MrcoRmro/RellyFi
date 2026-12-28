@@ -5,9 +5,77 @@ import android.media.MediaMetadataRetriever
 import java.io.File
 
 class MusicRepository(context: Context) {
+    private val appContext = context.applicationContext
+
     // Android obliga a guardar los archivos en una carpeta asignada a la app para no requerir permisos invasivos
     val baseFolder = File(context.getExternalFilesDir(null), "Base-Musica").apply { mkdirs() }
-    val favsFolder = File(baseFolder, "Mi favs").apply { mkdirs() }
+    val favsFolder: File
+        get() = getFavsFolder(createIfMissing = false)
+
+    companion object {
+        private const val PREFS_FAVORITES = "rellyfi_favorites"
+        private const val KEY_DEFAULT_FAVORITES_PLAYLIST = "default_favorites_playlist"
+        const val FALLBACK_FAVORITES_PLAYLIST = "Mi favs"
+
+        private fun prefs(context: Context) =
+            context.applicationContext.getSharedPreferences(PREFS_FAVORITES, Context.MODE_PRIVATE)
+
+        fun getConfiguredDefaultFavoritesPlaylist(context: Context): String? {
+            return prefs(context)
+                .getString(KEY_DEFAULT_FAVORITES_PLAYLIST, null)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        }
+
+        fun getActiveFavoritesPlaylistName(context: Context): String {
+            return getConfiguredDefaultFavoritesPlaylist(context) ?: FALLBACK_FAVORITES_PLAYLIST
+        }
+
+        fun setDefaultFavoritesPlaylist(context: Context, playlistName: String) {
+            val clean = playlistName.trim()
+            if (clean.isEmpty()) return
+            prefs(context).edit().putString(KEY_DEFAULT_FAVORITES_PLAYLIST, clean).apply()
+        }
+
+        fun clearDefaultFavoritesPlaylist(context: Context) {
+            prefs(context).edit().remove(KEY_DEFAULT_FAVORITES_PLAYLIST).apply()
+        }
+
+        fun isDefaultFavoritesPlaylist(context: Context, playlistName: String): Boolean {
+            return playlistName.equals(getActiveFavoritesPlaylistName(context), ignoreCase = true)
+        }
+
+        fun handlePlaylistRenamed(context: Context, oldName: String, newName: String) {
+            val saved = getConfiguredDefaultFavoritesPlaylist(context) ?: return
+            if (saved.equals(oldName, ignoreCase = true)) {
+                setDefaultFavoritesPlaylist(context, newName)
+            }
+        }
+
+        fun handlePlaylistDeleted(context: Context, deletedName: String) {
+            val saved = getConfiguredDefaultFavoritesPlaylist(context) ?: return
+            if (saved.equals(deletedName, ignoreCase = true)) {
+                clearDefaultFavoritesPlaylist(context)
+            }
+        }
+    }
+
+    fun getFavsFolder(createIfMissing: Boolean = false): File {
+        val targetName = getActiveFavoritesPlaylistName(appContext)
+        return File(baseFolder, targetName).also { dir ->
+            if (createIfMissing && !dir.exists()) {
+                dir.mkdirs()
+            }
+        }
+    }
+
+    fun isSongLiked(path: String): Boolean {
+        val targetFavFolder = getFavsFolder(createIfMissing = false)
+        if (!targetFavFolder.exists() || !targetFavFolder.isDirectory) return false
+        val file = File(path)
+        if (file.name.isBlank()) return false
+        return File(targetFavFolder, file.name).exists()
+    }
 
     fun getPlaylists(): Map<String, List<String>> {
         val map = mutableMapOf<String, List<String>>()
@@ -55,14 +123,13 @@ class MusicRepository(context: Context) {
     }
 
     fun toggleLike(path: String): Boolean {
-        if (!favsFolder.exists()) favsFolder.mkdirs()
-
+        val targetFavFolder = getFavsFolder(createIfMissing = false)
         val file = File(path)
-        val dest = File(favsFolder, file.name)
+        val dest = File(targetFavFolder, file.name)
 
         if (dest.exists()) {
             dest.delete()
-            LrcManager.deleteSidecarLrc(dest)
+            deleteAssociatedSidecars(dest)
             return false
         }
 
@@ -76,6 +143,8 @@ class MusicRepository(context: Context) {
             return false
         }
 
+        if (!targetFavFolder.exists()) targetFavFolder.mkdirs()
+
         return try {
             if (existingSource.canonicalPath != dest.canonicalPath) {
                 existingSource.copyTo(dest, overwrite = true)
@@ -86,6 +155,23 @@ class MusicRepository(context: Context) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun deleteAssociatedSidecars(audioFile: File) {
+        val parent = audioFile.parentFile
+        val baseName = audioFile.nameWithoutExtension
+        if (parent != null && parent.exists() && baseName.isNotBlank()) {
+            CoverArtManager.findSidecarCover(audioFile)?.delete()
+            parent.listFiles()?.forEach { candidate ->
+                if (candidate.isFile &&
+                    candidate.nameWithoutExtension.equals(baseName, ignoreCase = true) &&
+                    candidate.extension.lowercase() in CoverArtManager.SIDECAR_EXTENSIONS
+                ) {
+                    candidate.delete()
+                }
+            }
+        }
+        LrcManager.deleteSidecarLrc(audioFile)
     }
 
     private fun findMatchingAudioInBase(target: File): File? {

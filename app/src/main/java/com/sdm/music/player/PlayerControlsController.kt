@@ -38,6 +38,7 @@ class PlayerControlsController(
     private val currentTitle: () -> String?,
     // Cola / UI
     private val getMapPlaylists: () -> Map<String, List<String>>,
+    private val getFavoritesPlaylistName: () -> String = { MusicRepository.FALLBACK_FAVORITES_PLAYLIST },
     private val updateQueueUi: (MutableList<String>) -> Unit,
     private val expandPlayerSheet: () -> Unit,
     private val updateMiniProgress: (Float) -> Unit,
@@ -298,17 +299,18 @@ class PlayerControlsController(
             val isNowLiked = !fav.isLiked
             fav.setLikedState(isNowLiked)
 
+            val favPlaylistName = getFavoritesPlaylistName().ifBlank { MusicRepository.FALLBACK_FAVORITES_PLAYLIST }
             if (isNowLiked) {
-                Toast.makeText(activity, "Descargando a 'Mi favs' localmente...", Toast.LENGTH_SHORT).show()
-                val destFolder = File(activity.getExternalFilesDir(null), "Base-Musica/Mi favs").apply { mkdirs() }
-                downloadSingleTrack(ytUrl, "Mi favs") { success ->
+                Toast.makeText(activity, "Descargando a '$favPlaylistName' localmente...", Toast.LENGTH_SHORT).show()
+                val destFolder = File(activity.getExternalFilesDir(null), "Base-Musica/$favPlaylistName").apply { mkdirs() }
+                downloadSingleTrack(ytUrl, favPlaylistName) { success ->
                     if (success) {
                         autoDownloadMatchingVideo(ytUrl, destFolder)
                         loadLocalMusic()
                     }
                 }
             } else {
-                Toast.makeText(activity, "Para quitar el Like, bórrala desde la carpeta 'Mi favs'", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Para quitar el Like, bórrala desde la carpeta '$favPlaylistName'", Toast.LENGTH_LONG).show()
                 fav.setLikedState(true)
             }
             return

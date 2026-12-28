@@ -47,8 +47,8 @@ android {
         applicationId = "com.sdm.music"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "4.0.0"
+        versionCode = 6
+        versionName = "4.0.1"
         buildConfigField("String", "GITHUB_OWNER", "\"$ghOwner\"")
         buildConfigField("String", "GITHUB_REPO", "\"$ghRepo\"")
     }

@@ -157,6 +157,58 @@ fun m3SurfaceElevated(t: ThemeColors): Int {
     return if (t.isDark) Color.argb(246, 20, 20, 24) else Color.argb(248, 247, 247, 250)
 }
 
+/**
+ * Superficie vertical sutilmente teñida con el tema activo para el reproductor flotante expandido:
+ * - Oscuro: obsidiana profunda con matiz del tema (~96% opaco), sin colores neón ni saturación agresiva.
+ * - Claro: tinte pastel armónico muy suave sobre base clara (~97% opaco), conservando lectura nítida.
+ */
+fun expressiveExpandedPlayerSurfaceColors(t: ThemeColors): Pair<Int, Int> {
+    return if (t.isDark) {
+        val rawTint = ColorUtils.blendARGB(t.w1c1, t.accentDark, 0.42f)
+        val restrainedTint = calibrateHueColor(
+            rawTint,
+            minSaturation = 0.24f,
+            maxSaturation = 0.46f,
+            minLightness = 0.16f,
+            maxLightness = 0.30f
+        )
+        val deepObsidian = ColorUtils.blendARGB(t.bgBase, Color.parseColor("#0B0B10"), 0.56f)
+        val topRgb = calibrateWaveLuminance(
+            ColorUtils.blendARGB(deepObsidian, restrainedTint, 0.42f),
+            minLum = 0.016,
+            maxLum = 0.052
+        )
+        val secondaryTint = ColorUtils.blendARGB(t.w2c2, deepObsidian, 0.62f)
+        val bottomRgb = calibrateWaveLuminance(
+            ColorUtils.blendARGB(deepObsidian, secondaryTint, 0.28f),
+            minLum = 0.008,
+            maxLum = 0.026
+        )
+        ColorUtils.setAlphaComponent(topRgb, 245) to ColorUtils.setAlphaComponent(bottomRgb, 247)
+    } else {
+        val rawPastel = ColorUtils.blendARGB(t.accentLight, t.w1c1, 0.50f)
+        val softPastel = calibrateHueColor(
+            rawPastel,
+            minSaturation = 0.20f,
+            maxSaturation = 0.36f,
+            minLightness = 0.84f,
+            maxLightness = 0.94f
+        )
+        val cleanLight = ColorUtils.blendARGB(t.bgBase, Color.parseColor("#FAFAFC"), 0.32f)
+        val topRgb = calibrateWaveLuminance(
+            ColorUtils.blendARGB(cleanLight, softPastel, 0.62f),
+            minLum = 0.78,
+            maxLum = 0.91
+        )
+        val bottomRgb = calibrateWaveLuminance(
+            ColorUtils.blendARGB(cleanLight, softPastel, 0.28f),
+            minLum = 0.86,
+            maxLum = 0.96
+        )
+        ColorUtils.setAlphaComponent(topRgb, 246) to ColorUtils.setAlphaComponent(bottomRgb, 248)
+    }
+}
+
 fun m3ElevatedInnerFill(t: ThemeColors, active: Boolean = false): Int {
     return if (t.isDark) {
         Color.argb(if (active) 44 else 22, 255, 255, 255)
@@ -501,6 +553,7 @@ class RadialLikeButton(context: Context) : View(context) {
 
     var onToggleLike: ((Boolean) -> Unit)? = null
     var onClickAction: (() -> Unit)? = null
+    var lockLikedOnTap: Boolean = false
 
     private val density = context.resources.displayMetrics.density
     private var touchX: Float = 0f
@@ -630,6 +683,13 @@ class RadialLikeButton(context: Context) : View(context) {
                         .setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
                 }
                 if (!inside) return true
+
+                if (lockLikedOnTap && isLiked) {
+                    rippleRadius = 9999f
+                    invalidate()
+                    onClickAction?.invoke()
+                    return true
+                }
 
                 isLiked = !isLiked
                 val cx = if (hasTouchPoint) touchX else width / 2f

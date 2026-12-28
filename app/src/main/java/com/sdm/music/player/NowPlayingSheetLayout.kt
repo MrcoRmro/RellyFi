@@ -348,13 +348,15 @@ class NowPlayingSheetLayout(
     }
 
     fun updateSurfaceAppearance(
-        fillColor: Int,
+        fillColorTop: Int,
+        fillColorBottom: Int = fillColorTop,
         strokeColor: Int = Color.TRANSPARENT,
         progress: Float
     ) {
         val p = progress.coerceIn(0f, 1f)
         sheetSurfaceDrawable.cornerRadius = collapsedCornerPx + (expandedCornerPx - collapsedCornerPx) * p
-        sheetSurfaceDrawable.setColor(fillColor)
+        sheetSurfaceDrawable.orientation = GradientDrawable.Orientation.TOP_BOTTOM
+        sheetSurfaceDrawable.colors = intArrayOf(fillColorTop, fillColorBottom)
         if (Color.alpha(strokeColor) > 0) {
             sheetSurfaceDrawable.setStroke(dp(1), strokeColor)
         } else {
