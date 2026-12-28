@@ -1,15 +1,40 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application") version "8.2.0"
     id("org.jetbrains.kotlin.android") version "1.9.0"
     id("org.jetbrains.kotlin.kapt") version "1.9.0"
 }
 
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolveGithubOwnerRepo(): Pair<String, String> {
+    return try {
+        val cfg = rootProject.file(".git/config")
+        if (cfg.exists()) {
+            val match = Regex("""github\.com[:/]([^/\s]+)/([^\s/.]+)(?:\.git)?""")
+                .find(cfg.readText())
+            if (match != null) {
+                return match.groupValues[1] to match.groupValues[2]
+            }
+        }
+        "MrcoRmro" to "RellyFi"
+    } catch (_: Exception) {
+        "MrcoRmro" to "RellyFi"
+    }
+}
+
+val (ghOwner, ghRepo) = resolveGithubOwnerRepo()
+
 android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            excludes += listOf("lib/x86/**", "lib/x86_64/**")
-            excludes += listOf("lib/x86/**", "lib/x86_64/**")
         }
     }
 
@@ -22,15 +47,43 @@ android {
         applicationId = "com.sdm.music"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "V3.0.1"
+        versionCode = 5
+        versionName = "4.0.0"
+        buildConfigField("String", "GITHUB_OWNER", "\"$ghOwner\"")
+        buildConfigField("String", "GITHUB_REPO", "\"$ghRepo\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    signingConfigs {
+        create("release") {
+            val relPath = keystoreProps.getProperty("storeFile").orEmpty()
+            val candidateFile = if (relPath.isNotBlank()) rootProject.file(relPath) else null
+            if (candidateFile != null && candidateFile.exists()) {
+                storeFile = candidateFile
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            } else {
+                val dbg = signingConfigs.getByName("debug")
+                storeFile = dbg.storeFile
+                storePassword = dbg.storePassword
+                keyAlias = dbg.keyAlias
+                keyPassword = dbg.keyPassword
+            }
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     splits {
         abi {
             isEnable = true
             reset()
-            include("armeabi-v7a", "arm64-v8a")
+            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
             isUniversalApk = true
         }
     }
@@ -39,7 +92,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

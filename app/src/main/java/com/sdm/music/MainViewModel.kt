@@ -44,8 +44,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isFypLoading: StateFlow<Boolean> = _isFypLoading
     // -----------------------------------
 
-    private val _downloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
-    val downloadProgress: StateFlow<Map<String, Float>> = _downloadProgress
+    val downloadBarState: StateFlow<DownloadBarUiState> = RellyDownloadProgressBus.barState
 
     private fun cleanArtistName(raw: String): String {
         return raw
@@ -116,13 +115,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun resolveYoutubeChannelArtist(ytUrl: String): String = withContext(Dispatchers.IO) {
         try {
-            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, ytUrl) } }.also { saveRellySourceUrl(ytUrl) }.apply {
+            val app = getApplication<Application>()
+            LrcManager.saveVideoSourceForSong(app, ytUrl, "", ytUrl)
+            saveRellySourceUrl(ytUrl)
+            val req = YoutubeDLRequest(ytUrl).applyFastNoJsStreamOptions(app).apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--skip-download")
                 addOption("--dump-single-json")
             }
-            val out = YoutubeDL.getInstance().execute(req, null, null).out.orEmpty()
+            val out = YtDlpConcurrencyGuard.secondaryBackground {
+                YtDlpConcurrencyGuard.awaitDownloadsIdle()
+                YtDlpWarmEngine.execute(app, req, "ResolveChannelArtist").first.out
+            }
             if (out.isBlank()) return@withContext ""
             val json = JSONObject(out)
             val candidate = json.optString("artist").ifBlank {
@@ -248,6 +253,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (!destFile.exists()) {
                         file.copyTo(destFile)
                     }
+                    CoverArtManager.copySidecarCover(file, destFile)
+                    LrcManager.copySidecarLrc(file, destFile)
                     loadLocalMusic()
                     withContext(Dispatchers.Main) { onResult(true) }
                 }
@@ -363,45 +370,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val singleDownloadMutex = kotlinx.coroutines.sync.Mutex()
-    private val activeFolderDownloads = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
 
     // --- MOTOR DE DESCARGA SIMPLE (1x1) ---
-    private suspend fun executeSingleDownload(url: String, playlistName: String) {
+    private suspend fun executeSingleDownload(url: String, playlistName: String, progressJobId: Long) {
         try {
             MiApp.awaitReady()
-            val destFolder = File(getApplication<Application>().getExternalFilesDir(null), "Base-Musica/$playlistName")
+            val app = getApplication<Application>()
+            val destFolder = File(app.getExternalFilesDir(null), "Base-Musica/$playlistName")
             if (!destFolder.exists()) destFolder.mkdirs()
 
-            val req = YoutubeDLRequest(url).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, url) } }.also { saveRellySourceUrl(url) }
-            req.addOption("--compat-options", "no-youtube-unavailable-videos")
-            req.addOption("--no-playlist")
-            req.addOption("-f", "best[height<=480][ext=mp4]/best[ext=mp4]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best")
-            req.addOption("--merge-output-format", "mp4")
-            req.addOption("--embed-thumbnail")
-            req.addOption("--embed-metadata")
-            req.addOption("-o", File(destFolder, "%(title)s.%(ext)s").absolutePath)
+            // Descargar portada liviana (.jpg) en paralelo por HTTP directo (sin FFmpeg ni demorar el audio).
+            val coverDeferred = viewModelScope.async(Dispatchers.IO) {
+                CoverArtManager.fetchThumbnailBytes(url)
+            }
 
-            var isConverting = false
-            var convertTick = 0f
+            LrcManager.saveVideoSourceForSong(app, url, "", url)
+            saveRellySourceUrl(url)
 
-            YoutubeDL.getInstance().execute(req, null) { progress, _, line ->
-                val text = line.lowercase()
-                if (progress >= 99f || text.contains("[merger]") || text.contains("[embedthumbnail]") || text.contains("[metadata]")) {
-                    isConverting = true
-                }
+            val result = FastAudioDownloadEngine.downloadAudioTrack(
+                context = app,
+                url = url,
+                destFolder = destFolder,
+                tag = "SingleTrack",
+                folderName = playlistName,
+                progressSource = RellyDownloadProgressBus.Source.SINGLE,
+                progressJobId = progressJobId
+            )
 
-                val p = if (progress < 0f) 0f else (progress / 100f)
-                val trackProgress = when {
-                    isConverting -> {
-                        convertTick += 0.015f
-                        0.75f + convertTick.coerceAtMost(0.24f)
+            val targetAudio = result.audioFile
+            if (targetAudio != null) {
+                LyricsRepository.prefetchLyricsForDownloadAsync(
+                    context = app,
+                    targetAudioFile = targetAudio,
+                    videoUrl = url,
+                    titleHint = targetAudio.nameWithoutExtension
+                )
+            }
+            if (targetAudio != null && CoverArtManager.findSidecarCover(targetAudio) == null) {
+                if (coverDeferred.isCompleted) {
+                    val bytes = try { coverDeferred.await() } catch (_: Exception) { null }
+                    if (bytes != null) {
+                        CoverArtManager.saveSidecarCoverBytes(targetAudio, bytes)
                     }
-                    else -> p * 0.75f
+                } else {
+                    // Si el HTTP de la miniatura aún sigue en vuelo, no hacer esperar a la descarga de audio.
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val bytes = try { coverDeferred.await() } catch (_: Exception) { null }
+                        if (bytes != null && CoverArtManager.findSidecarCover(targetAudio) == null) {
+                            CoverArtManager.saveSidecarCoverBytes(targetAudio, bytes)
+                        }
+                    }
                 }
-
-                val currentMap = _downloadProgress.value.toMutableMap()
-                currentMap[playlistName] = trackProgress
-                _downloadProgress.value = currentMap
+            } else {
+                coverDeferred.cancel()
             }
         } catch (e: Exception) {
             val rawMsg = e.message.orEmpty()
@@ -418,19 +439,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadSingleTrack(url: String, playlistName: String, onResult: (Boolean) -> Unit) {
+        val jobId = RellyDownloadProgressBus.beginJob(RellyDownloadProgressBus.Source.SINGLE, playlistName)
         viewModelScope.launch(Dispatchers.IO) {
-            val counter = activeFolderDownloads.computeIfAbsent(playlistName) { java.util.concurrent.atomic.AtomicInteger(0) }
-            counter.incrementAndGet()
-            val initMap = _downloadProgress.value.toMutableMap()
-            if ((initMap[playlistName] ?: 0f) <= 0f) {
-                initMap[playlistName] = 0.02f
-                _downloadProgress.value = initMap
-            }
             try {
                 singleDownloadMutex.lock()
                 try {
-                    YtDlpConcurrencyGuard.foreground {
-                        executeSingleDownload(url, playlistName)
+                    YtDlpConcurrencyGuard.downloadForeground {
+                        executeSingleDownload(url, playlistName, jobId)
                     }
                 } finally {
                     singleDownloadMutex.unlock()
@@ -440,12 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) { onResult(false) }
             } finally {
-                if (counter.decrementAndGet() <= 0) {
-                    activeFolderDownloads.remove(playlistName)
-                    val cleanMap = _downloadProgress.value.toMutableMap()
-                    cleanMap.remove(playlistName)
-                    _downloadProgress.value = cleanMap
-                }
+                RellyDownloadProgressBus.endJob(RellyDownloadProgressBus.Source.SINGLE, jobId, playlistName)
             }
         }
     }

@@ -19,11 +19,18 @@ import java.util.concurrent.atomic.AtomicLong
 object YtDlpConcurrencyGuard {
     const val STARTUP_DELAY_MS = 1800L
     private const val MAX_FOREGROUND_WAIT_MS = 30_000L
+    private const val MAX_DOWNLOAD_WAIT_MS = 90_000L
     private const val POLL_MS = 150L
 
     @Volatile private var semaphore = Semaphore(2)
+    @Volatile var isWarmEngineReady: Boolean = false
     private val foregroundActive = AtomicInteger(0)
+    private val downloadsActive = AtomicInteger(0)
     private val uiStartedAt = AtomicLong(0L)
+
+    fun isForegroundActive(): Boolean = foregroundActive.get() > 0
+
+    fun isDownloadActive(): Boolean = downloadsActive.get() > 0
 
     /** Llamar al inicio (antes de lanzar tareas de fondo). Con A04s/equipos modestos podes usar 1. */
     fun configure(maxBackgroundProcesses: Int) {
@@ -49,6 +56,45 @@ object YtDlpConcurrencyGuard {
         }
     }
 
+    /**
+     * Tareas secundarias (VolatileRecommendationCache, resolveYoutubeChannelArtist, resolveDirectVideoStreamUrl, autoVideo):
+     * esperan a que no haya descargas ni acciones manuales activas para no competir por CPU/RAM/QuickJS.
+     */
+    suspend fun <T> secondaryBackground(block: suspend () -> T): T {
+        awaitIdleForSecondary()
+        val gate = semaphore
+        return gate.withPermit {
+            awaitIdleForSecondary()
+            block()
+        }
+    }
+
+    /** Descarga iniciada por el usuario (SingleTrack): prioridad máxima y bloquea precargas secundarias. */
+    suspend fun <T> downloadForeground(block: suspend () -> T): T {
+        foregroundActive.incrementAndGet()
+        downloadsActive.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            downloadsActive.decrementAndGet()
+            foregroundActive.decrementAndGet()
+        }
+    }
+
+    /** Descarga en cola de WorkManager (PlaylistDownloadWorker): bloquea precargas secundarias y cede paso al usuario. */
+    suspend fun <T> downloadWorker(block: suspend () -> T): T {
+        val gate = semaphore
+        return gate.withPermit {
+            awaitForegroundIdle()
+            downloadsActive.incrementAndGet()
+            try {
+                block()
+            } finally {
+                downloadsActive.decrementAndGet()
+            }
+        }
+    }
+
     suspend fun <T> foreground(block: suspend () -> T): T {
         foregroundActive.incrementAndGet()
         try {
@@ -58,9 +104,25 @@ object YtDlpConcurrencyGuard {
         }
     }
 
+    suspend fun awaitDownloadsIdle() {
+        var waited = 0L
+        while (downloadsActive.get() > 0 && waited < MAX_DOWNLOAD_WAIT_MS) {
+            delay(POLL_MS)
+            waited += POLL_MS
+        }
+    }
+
     private suspend fun awaitForegroundIdle() {
         var waited = 0L
         while (foregroundActive.get() > 0 && waited < MAX_FOREGROUND_WAIT_MS) {
+            delay(POLL_MS)
+            waited += POLL_MS
+        }
+    }
+
+    private suspend fun awaitIdleForSecondary() {
+        var waited = 0L
+        while ((foregroundActive.get() > 0 || downloadsActive.get() > 0) && waited < MAX_DOWNLOAD_WAIT_MS) {
             delay(POLL_MS)
             waited += POLL_MS
         }

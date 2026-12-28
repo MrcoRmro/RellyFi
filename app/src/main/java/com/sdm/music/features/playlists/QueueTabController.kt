@@ -34,9 +34,9 @@ class QueueAdapter(
     var songs: MutableList<String>,
     private var currentIndexProvider: () -> Int,
     private var themeProvider: () -> ThemeColors,
+    private val dp: (Int) -> Int,
     private val onItemClick: (Int) -> Unit,
     private val onStartDrag: (RecyclerView.ViewHolder) -> Unit,
-    private val getGlassDrawable: (Boolean) -> GradientDrawable,
     private val loadCover: (String, ImageView) -> Unit,
     private val onListUpdated: (List<String>) -> Unit = {}
 ) : RecyclerView.Adapter<QueueAdapter.QueueViewHolder>() {
@@ -50,30 +50,70 @@ class QueueAdapter(
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): QueueViewHolder {
-        val row = LinearLayout(parent.context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(25, 25, 25, 25); layoutParams = RecyclerView.LayoutParams(RecyclerView.LayoutParams.MATCH_PARENT, RecyclerView.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 8, 0, 8) } }
-        val img = ImageView(parent.context).apply { layoutParams = LinearLayout.LayoutParams(130, 130).apply { setMargins(0, 0, 30, 0) }; scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true; outlineProvider = SharedOutlines.round20 }
-        val txtName = TextView(parent.context).apply { textSize = 15f; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
-        val txtHandle = TextView(parent.context).apply { text = "≡"; textSize = 35f; typeface = Typeface.DEFAULT_BOLD; setPadding(20, 0, 20, 0) }
+        val row = LinearLayout(parent.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            markSkipMonoTree()
+            layoutParams = RecyclerView.LayoutParams(
+                RecyclerView.LayoutParams.MATCH_PARENT,
+                RecyclerView.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(3)) }
+            attachElasticPressFeedback(0.98f)
+        }
+        val img = ImageView(parent.context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(50), dp(50)).apply { marginEnd = dp(12) }
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            outlineProvider = SharedOutlines.rounded(dp(14).toFloat())
+        }
+        val txtName = TextView(parent.context).apply {
+            textSize = 14.5f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val txtHandle = TextView(parent.context).apply {
+            text = "≡"
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(4), dp(8), dp(4))
+        }
         row.addView(img); row.addView(txtName); row.addView(txtHandle)
         return QueueViewHolder(row)
     }
 
     override fun onBindViewHolder(holder: QueueViewHolder, position: Int) {
-        val path = songs[position]; val theme = themeProvider(); val isCurrent = position == currentIndexProvider()
-        holder.imgCover.setImageBitmap(null); holder.imgCover.setBackgroundColor(Color.parseColor(if (theme.isDark) "#2A2A2A" else "#E0E0E0")); loadCover(path, holder.imgCover)
+        val path = songs[position]
+        val theme = themeProvider()
+        val isCurrent = position == currentIndexProvider()
+        holder.imgCover.setImageBitmap(null)
+        holder.imgCover.setBackgroundColor(m3ChipBg(theme, active = false))
+        loadCover(path, holder.imgCover)
 
-        if ((path.startsWith("LIVE_STREAM|") || path.startsWith("PENDING_YT|"))) {
-            val parts = path.split("|")
-            holder.txtSongName.text = parts.getOrNull(2)?.replace("_", " ") ?: "Live Audio"
-        } else {
-            holder.txtSongName.text = when { path.startsWith("LIVE_STREAM|") || path.startsWith("PENDING_YT|") -> path.split("|").getOrNull(2)?.replace("_", " ") ?: "Stream"; else -> path.substringAfterLast("/").substringBeforeLast(".") }.replace("_", " ")
+        val displayTitle = when {
+            path.startsWith("LIVE_STREAM|") || path.startsWith("PENDING_YT|") ->
+                path.split("|").getOrNull(2)?.replace("_", " ") ?: "Live Audio"
+            else ->
+                path.substringAfterLast("/").substringBeforeLast(".").replace("_", " ")
         }
+        holder.txtSongName.text = displayTitle
+        holder.txtSongName.setTextColor(neutralPrimaryInk(theme))
+        holder.txtSongName.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        holder.txtSongName.typeface = if (isCurrent) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
-        holder.txtSongName.applyContrastingText(theme.isDark)
-        holder.txtSongName.typeface = if (isCurrent) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        holder.txtHandle.applyContrastingText(theme.isDark)
-        if (isCurrent) { holder.layout.background = GradientDrawable().apply { setColor(theme.accentLight); cornerRadius = 30f; setStroke(2, Color.parseColor(if (theme.isDark) "#33FFFFFF" else "#33000000")) } } else { holder.layout.background = getGlassDrawable(theme.isDark) }
-        holder.layout.setOnClickListener { onItemClick(holder.adapterPosition) }; holder.txtHandle.setOnTouchListener { _, event -> if (event.actionMasked == MotionEvent.ACTION_DOWN) onStartDrag(holder); false }
+        holder.txtHandle.setTextColor(if (isCurrent) neutralPrimaryInk(theme) else neutralSecondaryInk(theme, 0.72f))
+        holder.txtHandle.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+
+        applyM3SegmentedBackground(holder.layout, position, songs.size, theme, dp, isActive = isCurrent, outerDp = 22, innerDp = 8, onElevatedSurface = true)
+        holder.layout.setOnClickListener {
+            val pos = holder.adapterPosition
+            if (pos != RecyclerView.NO_POSITION) onItemClick(pos)
+        }
+        holder.txtHandle.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) onStartDrag(holder)
+            false
+        }
     }
 
     override fun getItemCount(): Int = songs.size
@@ -81,6 +121,8 @@ class QueueAdapter(
     fun onItemMove(fromPosition: Int, toPosition: Int) {
         if (fromPosition < toPosition) { for (i in fromPosition until toPosition) Collections.swap(songs, i, i + 1) } else { for (i in fromPosition downTo toPosition + 1) Collections.swap(songs, i, i - 1) }
         notifyItemMoved(fromPosition, toPosition)
+        notifyItemChanged(fromPosition)
+        notifyItemChanged(toPosition)
     }
 }
 
@@ -117,19 +159,21 @@ class QueueTabController(
         val root = LinearLayout(activity).apply {
             layoutParams = pageLayoutParams
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 140, 40, 20)
+            markSkipMonoTree()
+            setPadding(dp(16), dp(14), dp(16), dp(12))
         }
         val header = TextView(activity).apply {
-            text = "COLA DE REPRODUCCION"
-            textSize = 16f
+            text = "COLA DE REPRODUCCIÓN"
+            textSize = 11.5f
+            letterSpacing = 0.10f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 10, 0, 20)
+            setPadding(dp(4), dp(4), dp(4), dp(12))
         }
         root.addView(header)
         val recycler = RecyclerView(activity).apply {
             layoutManager = LinearLayoutManager(activity)
             clipToPadding = false
-            setPadding(0, 0, 0, dp(90))
+            setPadding(0, 0, 0, dp(24))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
         }
 
@@ -138,9 +182,9 @@ class QueueTabController(
             getPlaylistActual(),
             getCurrentIndex,
             theme,
+            dp,
             onQueueItemClicked,
             { vh -> touchHelper.startDrag(vh) },
-            { isDark -> getGlassDrawable(isDark) },
             loadCoverListAsync,
             { lista -> precargarCaratulasCola(lista) }
         )

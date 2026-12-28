@@ -31,11 +31,16 @@ class NowPlayingSheetLayout(
 
     var bottomNavHeightPx: Int = dp(68)
     var topInsetPx: Int = dp(12)
-    val miniHeightPx: Int = dp(66)
+    val miniHeightPx: Int = dp(68)
+    private val collapsedCornerPx: Float = dp(26).toFloat()
+    private val expandedCornerPx: Float = dp(34).toFloat()
+    private val expandedHorizontalMarginPx: Int = dp(14)
+    private val expandedBottomMarginPx: Int = dp(14)
 
-    // Progreso de expansión: 0f = mini, 1f = pantalla completa
+    // Progreso de expansión: 0f = mini, 1f = tarjeta flotante expandida
     private var slideOffset: Float = 0f
     private var animator: ValueAnimator? = null
+    private var velocityTracker: VelocityTracker? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -51,15 +56,26 @@ class NowPlayingSheetLayout(
     val miniCoverView: ImageView
     val miniTitleView: TextView
     val miniArtistView: TextView
-    val miniPlayPauseBtn: ImageButton
+    val miniPlayPauseBtn: ExpressivePlayPauseButton
     val miniNextBtn: ImageButton
     val miniProgressBar: ProgressBar
+    val miniNextDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(19).toFloat() }
+    private val sheetSurfaceDrawable = FrostedGlassDrawable().apply {
+        cornerRadius = collapsedCornerPx
+    }
 
     // Vistas del modo Expandido (EXPANDED)
     val expandedRoot: LinearLayout
+    val topHeader: FrameLayout
     val expandedScrollView: ScrollView
     val expandedContentContainer: LinearLayout
     val collapseBtn: TextView
+    val collapseBtnDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(18).toFloat() }
+    val dragHandleView: View
+    private val dragHandleDrawable = GradientDrawable().apply {
+        cornerRadius = dp(3).toFloat()
+        setColor(Color.argb(95, 255, 255, 255))
+    }
     private lateinit var queueHolder: FrameLayout
 
     var isQueueVisible: Boolean = false
@@ -76,35 +92,30 @@ class NowPlayingSheetLayout(
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                val radius = dp(18) * (1f - slideOffset)
+                val radius = collapsedCornerPx + (expandedCornerPx - collapsedCornerPx) * slideOffset
                 outline.setRoundRect(0, 0, view.width, view.height, radius)
             }
         }
-        background = GradientDrawable().apply {
-            setColor(Color.argb(242, 16, 16, 22))
-            setStroke(dp(1), Color.argb(55, 255, 255, 255))
+        sheetSurfaceDrawable.apply {
+            setColor(Color.argb(72, 0, 0, 0))
+            setStroke(0, Color.TRANSPARENT)
         }
+        background = sheetSurfaceDrawable
 
-        // --- CONSTRUCCIÓN DEL MINI REPRODUCTOR ---
+        // --- CONSTRUCCIÓN DEL MINI REPRODUCTOR (CÁPSULA FLOTANTE M3 EXPRESSIVE) ---
         miniBarContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, miniHeightPx, Gravity.TOP)
         }
 
-        miniProgressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            progress = 0
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(2))
-        }
-        miniBarContainer.addView(miniProgressBar)
-
         val miniRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(12), dp(7), dp(10), dp(3))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
+                0,
+                1f
             )
         }
 
@@ -112,22 +123,19 @@ class NowPlayingSheetLayout(
             scaleType = ImageView.ScaleType.CENTER_CROP
             layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
             clipToOutline = true
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, dp(46), dp(46), dp(10).toFloat())
-                }
-            }
+            outlineProvider = SharedOutlines.rounded(dp(14).toFloat())
         }
 
         val miniTextCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), 0, dp(8), 0)
+            setPadding(dp(11), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         miniTitleView = TextView(context).apply {
             text = "Sin reproducción"
-            textSize = 13.5f
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
+            letterSpacing = -0.01f
             setTextColor(Color.WHITE)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -135,69 +143,104 @@ class NowPlayingSheetLayout(
         miniArtistView = TextView(context).apply {
             text = "Toca para abrir el reproductor"
             textSize = 11.5f
-            setTextColor(Color.argb(180, 255, 255, 255))
+            setTextColor(Color.argb(185, 255, 255, 255))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         miniTextCol.addView(miniTitleView)
         miniTextCol.addView(miniArtistView)
 
-        miniPlayPauseBtn = ImageButton(context).apply {
-            setImageResource(android.R.drawable.ic_media_play)
-            setColorFilter(Color.WHITE)
-            setBackgroundColor(Color.TRANSPARENT)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+        miniPlayPauseBtn = ExpressivePlayPauseButton(
+            context = context,
+            pausedRadiusPx = dp(20).toFloat(),
+            playingRadiusPx = dp(12).toFloat(),
+            morphDurationMs = 320L
+        ).apply {
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(40)).apply {
+                marginEnd = dp(6)
+            }
         }
         miniNextBtn = ImageButton(context).apply {
-            setImageResource(android.R.drawable.ic_media_next)
+            setImageResource(R.drawable.ic_m3_next)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
             setColorFilter(Color.WHITE)
-            setBackgroundColor(Color.TRANSPARENT)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            background = miniNextDrawable
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            attachElasticPressFeedback(pressedScale = 0.90f)
         }
 
         miniRow.addView(miniCoverView)
         miniRow.addView(miniTextCol)
         miniRow.addView(miniPlayPauseBtn)
         miniRow.addView(miniNextBtn)
+
+        miniProgressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progress = 0
+            clipToOutline = true
+            outlineProvider = SharedOutlines.rounded(dp(2).toFloat())
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3)).apply {
+                setMargins(dp(24), 0, dp(24), dp(5))
+            }
+        }
+
         miniBarContainer.addView(miniRow)
+        miniBarContainer.addView(miniProgressBar)
 
         miniRow.setOnClickListener {
             if (state == SheetState.COLLAPSED) expand()
         }
 
-        // --- CONSTRUCCIÓN DEL REPRODUCTOR COMPLETO ---
+        // --- CONSTRUCCIÓN DEL REPRODUCTOR COMPLETO (TARJETA FLOTANTE) ---
         expandedRoot = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             alpha = 0f
             visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         }
 
-        // Barra superior del reproductor expandido
-        val topHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(8))
+        // Barra superior del reproductor expandido (drag handle sutil + botón volver de cola)
+        topHeader = FrameLayout(context).apply {
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        dragHandleView = View(context).apply {
+            background = dragHandleDrawable
+            layoutParams = FrameLayout.LayoutParams(dp(40), dp(4), Gravity.CENTER).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(4)
+            }
         }
         collapseBtn = TextView(context).apply {
             text = "←  Reproductor"
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            setPadding(dp(6), dp(6), dp(12), dp(6))
+            background = collapseBtnDrawable
+            setPadding(dp(12), dp(6), dp(14), dp(6))
             visibility = View.GONE
+            attachElasticPressFeedback(0.92f)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.START or Gravity.CENTER_VERTICAL
+            )
             setOnClickListener { hideQueue() }
         }
 
+        topHeader.addView(dragHandleView)
         topHeader.addView(collapseBtn)
-        topHeader.addView(View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
-        topHeader.minimumHeight = dp(38)
         expandedRoot.addView(topHeader)
 
         expandedScrollView = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -207,7 +250,7 @@ class NowPlayingSheetLayout(
         expandedContentContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(4), dp(16), dp(36))
+            setPadding(dp(14), dp(2), dp(14), dp(24))
         }
 
         stageHolder = FrameLayout(context).apply {
@@ -220,19 +263,19 @@ class NowPlayingSheetLayout(
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
+            ).apply { topMargin = dp(6) }
         }
         controlsHolder = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(4) }
         }
         lyricsHolder = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(14) }
+            ).apply { topMargin = dp(10) }
         }
 
         expandedContentContainer.addView(stageHolder)
@@ -282,6 +325,7 @@ class NowPlayingSheetLayout(
     fun showQueue() {
         if (isQueueVisible) return
         isQueueVisible = true
+        dragHandleView.visibility = View.GONE
         collapseBtn.visibility = View.VISIBLE
         expandedScrollView.visibility = View.GONE
         queueHolder.visibility = View.VISIBLE
@@ -292,9 +336,35 @@ class NowPlayingSheetLayout(
         if (!isQueueVisible) return
         isQueueVisible = false
         collapseBtn.visibility = View.GONE
+        dragHandleView.visibility = View.VISIBLE
         queueHolder.visibility = View.GONE
         expandedScrollView.visibility = View.VISIBLE
         onQueueVisibilityChanged?.invoke(false)
+    }
+
+    fun setDragHandleColor(color: Int) {
+        dragHandleDrawable.setColor(color)
+        dragHandleView.invalidate()
+    }
+
+    fun updateSurfaceAppearance(
+        fillColor: Int,
+        strokeColor: Int = Color.TRANSPARENT,
+        progress: Float
+    ) {
+        val p = progress.coerceIn(0f, 1f)
+        sheetSurfaceDrawable.cornerRadius = collapsedCornerPx + (expandedCornerPx - collapsedCornerPx) * p
+        sheetSurfaceDrawable.setColor(fillColor)
+        if (Color.alpha(strokeColor) > 0) {
+            sheetSurfaceDrawable.setStroke(dp(1), strokeColor)
+        } else {
+            sheetSurfaceDrawable.setStroke(0, Color.TRANSPARENT)
+        }
+        if (background !== sheetSurfaceDrawable) {
+            background = sheetSurfaceDrawable
+        } else {
+            invalidate()
+        }
     }
 
     fun toggleQueue() {
@@ -310,9 +380,7 @@ class NowPlayingSheetLayout(
         miniTitleView.text = title
         miniArtistView.text = artist
         if (cover != null) miniCoverView.setImageBitmap(cover)
-        miniPlayPauseBtn.setImageResource(
-            if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
-        )
+        miniPlayPauseBtn.setPlayingMorph(isPlaying)
     }
 
     fun updateMiniProgress(normalized0to1: Float) {
@@ -328,8 +396,8 @@ class NowPlayingSheetLayout(
     private fun animateToOffset(target: Float) {
         animator?.cancel()
         animator = ValueAnimator.ofFloat(slideOffset, target).apply {
-            duration = 260L
-            interpolator = DecelerateInterpolator()
+            duration = 280L
+            interpolator = DecelerateInterpolator(1.35f)
             addUpdateListener { applySlideOffset(it.animatedValue as Float) }
             start()
         }
@@ -368,10 +436,12 @@ class NowPlayingSheetLayout(
         } else {
             parentH - topInsetPx - miniHeightPx
         }
-        val collapsedHorizontalMargin = dp(10)
+        val collapsedHorizontalMargin = dp(12)
+        val expandedTopMargin = topInsetPx.coerceAtLeast(dp(6))
+        val expandedTargetH = (parentH - expandedTopMargin - expandedBottomMarginPx).coerceAtLeast(miniHeightPx)
 
-        val currentH = (miniHeightPx + (parentH - miniHeightPx) * slideOffset).toInt()
-        val currentSideMargin = (collapsedHorizontalMargin * (1f - slideOffset)).toInt()
+        val currentH = (miniHeightPx + (expandedTargetH - miniHeightPx) * slideOffset).toInt()
+        val currentSideMargin = (collapsedHorizontalMargin + (expandedHorizontalMarginPx - collapsedHorizontalMargin) * slideOffset).toInt()
         val currentW = (parentW - currentSideMargin * 2).coerceAtLeast(0)
 
         setMeasuredDimension(currentW, currentH)
@@ -380,8 +450,7 @@ class NowPlayingSheetLayout(
             MeasureSpec.makeMeasureSpec(currentH, MeasureSpec.EXACTLY)
         )
 
-        // Posicionamiento vertical dinámico anclado sin pisar bottomNavGlass
-        val currentBottomOffset = (collapsedBottomMargin * (1f - slideOffset)).toInt()
+        val currentBottomOffset = (collapsedBottomMargin + (expandedBottomMarginPx - collapsedBottomMargin) * slideOffset).toInt()
         x = currentSideMargin.toFloat()
         y = (parentH - currentH - currentBottomOffset).toFloat()
     }
@@ -391,51 +460,96 @@ class NowPlayingSheetLayout(
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                animator?.cancel()
                 downX = ev.rawX
                 downY = ev.rawY
                 startOffset = slideOffset
                 isDragging = false
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
             }
             MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(ev)
                 val dx = ev.rawX - downX
                 val dy = ev.rawY - downY
                 if (kotlin.math.abs(dy) > touchSlop && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
+                    val headerBottom = (topHeader.bottom + expandedRoot.paddingTop).coerceAtLeast(dp(40))
+                    val touchingHeader = ev.y <= headerBottom
                     val pullingUpFromMini = state == SheetState.COLLAPSED && dy < 0
-                    val pullingDownFromExpanded =
-                        state == SheetState.EXPANDED && !isQueueVisible && dy > 0 && expandedScrollView.scrollY == 0
+                    val pullingDownFromExpanded = state == SheetState.EXPANDED && dy > 0 &&
+                        (touchingHeader || (!isQueueVisible && expandedScrollView.scrollY == 0))
                     if (pullingUpFromMini || pullingDownFromExpanded) {
                         isDragging = true
                         return true
                     }
                 }
             }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                velocityTracker?.recycle()
+                velocityTracker = null
+            }
         }
         return super.onInterceptTouchEvent(ev)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val travelDistance = ((parent as? View)?.height ?: height) - miniHeightPx
-        if (travelDistance <= 0) return super.onTouchEvent(event)
+        val parentH = (parent as? View)?.height ?: height
+        val expandedTopMargin = topInsetPx.coerceAtLeast(dp(6))
+        val expandedTargetH = (parentH - expandedTopMargin - expandedBottomMarginPx).coerceAtLeast(miniHeightPx + 1)
+        val travelDistance = (expandedTargetH - miniHeightPx).coerceAtLeast(1)
 
         when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                animator?.cancel()
+                downX = event.rawX
+                downY = event.rawY
+                startOffset = slideOffset
+                isDragging = false
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
+                return true
+            }
             MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(event)
                 val dy = downY - event.rawY // positivo al subir
-                val deltaOffset = dy / travelDistance.toFloat()
-                applySlideOffset(startOffset + deltaOffset)
+                if (!isDragging && kotlin.math.abs(dy) > touchSlop) {
+                    isDragging = true
+                }
+                if (isDragging) {
+                    val deltaOffset = dy / travelDistance.toFloat()
+                    applySlideOffset(startOffset + deltaOffset)
+                }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                velocityTracker?.addMovement(event)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vy = velocityTracker?.yVelocity ?: 0f
+                velocityTracker?.recycle()
+                velocityTracker = null
+
+                val wasDragging = isDragging
                 isDragging = false
-                val target = if (startOffset < 0.5f) {
-                    if (slideOffset > 0.28f) 1f else 0f
-                } else {
-                    if (slideOffset < 0.72f) 0f else 1f
+                if (!wasDragging) return true
+
+                val target = when {
+                    vy < -900f -> 1f
+                    vy > 900f -> 0f
+                    startOffset < 0.5f -> if (slideOffset > 0.28f) 1f else 0f
+                    else -> if (slideOffset < 0.72f) 0f else 1f
                 }
                 animateToOffset(target)
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        animator?.cancel()
+        velocityTracker?.recycle()
+        velocityTracker = null
     }
 
     private fun isPointInsideSeekBar(ev: MotionEvent): Boolean {

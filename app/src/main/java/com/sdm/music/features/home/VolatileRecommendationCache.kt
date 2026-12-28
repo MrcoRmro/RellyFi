@@ -80,15 +80,34 @@ class VolatileRecommendationCache(
     private suspend fun download(id: String) {
         val out = fileFor(id)
         val tmp = File(dir, "$id.tmp")
-        YtDlpConcurrencyGuard.background {
-            if (getReadyFile(id) != null) return@background
+        YtDlpConcurrencyGuard.secondaryBackground {
+            if (getReadyFile(id) != null || id !in currentIds) return@secondaryBackground
+            YtDlpConcurrencyGuard.awaitDownloadsIdle()
+            if (id !in currentIds) return@secondaryBackground
             tmp.delete()
             val ytUrl = "https://www.youtube.com/watch?v=$id"
             var ok = false
             try {
-                val direct = resolveAudioUrl(ytUrl)
-                if (direct != null) ok = downloadHttp(direct, tmp)
-                if (!ok) ok = downloadYtDlp(ytUrl, id, tmp)
+                val cachedEntry = FastAudioStreamCache.getIfValid(id)
+                    ?: FastAudioDownloadEngine.resolveViaInnerTubeFast(id)
+                if (cachedEntry != null && !cachedEntry.isHlsManifest) {
+                    ok = FastAudioDownloadEngine.downloadDirectHttpToFile(cachedEntry, tmp)
+                }
+                if (!ok && id in currentIds && !YtDlpConcurrencyGuard.isDownloadActive()) {
+                    val direct = resolveAudioUrl(ytUrl)
+                    val resolvedCached = FastAudioStreamCache.getIfValid(id)
+                    if (resolvedCached != null && !resolvedCached.isHlsManifest) {
+                        ok = FastAudioDownloadEngine.downloadDirectHttpToFile(resolvedCached, tmp)
+                    } else if (direct != null) {
+                        ok = downloadHttp(direct, tmp)
+                    }
+                }
+                if (!ok && id in currentIds) {
+                    YtDlpConcurrencyGuard.awaitDownloadsIdle()
+                    if (id in currentIds) {
+                        ok = downloadYtDlp(ytUrl, id, tmp)
+                    }
+                }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (ok && id in currentIds && tmp.length() > 0L) {
                     ok = tmp.renameTo(out)
@@ -127,7 +146,7 @@ class VolatileRecommendationCache(
 
     private fun downloadYtDlp(ytUrl: String, id: String, dest: File): Boolean {
         return try {
-            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().apply {
+            val req = YoutubeDLRequest(ytUrl).applyFastNoJsStreamOptions().apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--no-part")

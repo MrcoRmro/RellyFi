@@ -305,10 +305,9 @@ class UsageStatsManager(context: Context) {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.argb(42, 255, 255, 255))
-                setStroke(dp(1), Color.argb(55, 255, 255, 255))
+            background = FrostedGlassDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(Color.argb(64, 0, 0, 0))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -328,19 +327,27 @@ class UsageStatsManager(context: Context) {
         val topTracks = getAllTrackStats().take(3)
         val topPlaylists = getTopPlaylistStats(2)
 
-        // Fila de 3 KPIs rápidos
+        // Fila de 3 KPIs rápidos en píldoras tonales
         val kpiRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, dp(10))
         }
 
-        fun createKpiBox(value: String, label: String): LinearLayout {
+        fun createKpiBox(value: String, label: String, index: Int): LinearLayout {
             return LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.argb(26, 255, 255, 255))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index > 0) marginStart = dp(6)
+                }
                 addView(TextView(context).apply {
                     text = value
-                    textSize = 16f
+                    textSize = 15.5f
+                    fontFeatureSettings = "tnum"
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(Color.WHITE)
                     maxLines = 1
@@ -348,7 +355,9 @@ class UsageStatsManager(context: Context) {
                 })
                 addView(TextView(context).apply {
                     text = label
-                    textSize = 11f
+                    textSize = 10.5f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
                     setTextColor(Color.argb(175, 255, 255, 255))
                 })
             }
@@ -357,12 +366,12 @@ class UsageStatsManager(context: Context) {
         val favPlaylistName = topPlaylists.firstOrNull()?.folderName ?: "Sin datos"
         val totalPlays = getAllTrackStats().sumOf { it.playCount }
 
-        kpiRow.addView(createKpiBox(formatDuration(totalListenMs), "Tiempo escuchado"))
-        kpiRow.addView(createKpiBox("$totalPlays", "Reproducciones"))
-        kpiRow.addView(createKpiBox(favPlaylistName, "Playlist favorita"))
+        kpiRow.addView(createKpiBox(formatDuration(totalListenMs), "Escuchado", 0))
+        kpiRow.addView(createKpiBox("$totalPlays", "Reproducciones", 1))
+        kpiRow.addView(createKpiBox(favPlaylistName, "Favorita", 2))
         card.addView(kpiRow)
 
-        // Top 3 canciones más escuchadas
+        // Top 3 canciones más escuchadas como filas segmentadas M3E
         if (topTracks.isNotEmpty()) {
             val divider = View(context).apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
@@ -376,7 +385,14 @@ class UsageStatsManager(context: Context) {
                 val row = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, dp(4), 0, dp(4))
+                    setPadding(dp(12), dp(9), dp(12), dp(9))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx < topTracks.lastIndex) bottomMargin = dp(3)
+                    }
+                    attachElasticPressFeedback(0.98f)
                     setOnClickListener {
                         val f = File(stat.path)
                         if (f.exists()) onPlayTrack(f)
@@ -385,6 +401,7 @@ class UsageStatsManager(context: Context) {
                 row.addView(TextView(context).apply {
                     text = "#${idx + 1}"
                     textSize = 12f
+                    fontFeatureSettings = "tnum"
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(accentColor)
                     setPadding(0, 0, dp(10), 0)
@@ -400,6 +417,7 @@ class UsageStatsManager(context: Context) {
                 row.addView(TextView(context).apply {
                     text = "${stat.playCount}x"
                     textSize = 12f
+                    fontFeatureSettings = "tnum"
                     setTextColor(Color.argb(180, 255, 255, 255))
                     setPadding(dp(8), 0, 0, 0)
                 })

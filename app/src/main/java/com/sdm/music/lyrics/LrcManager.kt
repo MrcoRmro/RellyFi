@@ -10,32 +10,400 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import java.util.Locale
 
-data class LyricLine(val timeMs: Long, val text: String, val endTimeMs: Long = -1L)
+enum class LyricsSource(val badge: String) {
+    LOCAL_SIDECAR("Sidecar .lrc"),
+    LRCLIB("LRCLIB"),
+    YOUTUBE_MUSIC("YT Music"),
+    GENIUS("Genius"),
+    YOUTUBE_CAPTIONS("Subtítulos YT"),
+    MANUAL("Manual")
+}
+
+data class LyricLine(
+    val timeMs: Long,
+    val text: String,
+    val endTimeMs: Long = -1L,
+    val isInstrumental: Boolean = false
+)
+
+data class LyricsDocument(
+    val title: String,
+    val artist: String,
+    val source: LyricsSource,
+    val isSynced: Boolean,
+    val offsetMs: Long,
+    val lines: List<LyricLine>,
+    val rawLrc: String = ""
+)
 
 object LrcManager {
     private val timestampRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]""")
-    private val nonOfficialRegex = Regex(
-        """\b(official\s*video|video\s*oficial|videoclip|music\s*video|mv|lyric\s*video|live|en\s*vivo|concert|remix|sped\s*up|nightcore|slowed|reverb|cover|karaoke|instrumental|reaction|teaser|trailer|short|shorts)\b""",
+    private val metaTagRegex = Regex("""^\[(ti|ar|al|au|length|by|re|ve|offset):(.*)\]$""", RegexOption.IGNORE_CASE)
+    private val ytJunkBracketsRegex = Regex(
+        """[\(\[]\s*(?:official\s*(?:music\s*)?video|video\s*oficial|official\s*audio|audio\s*oficial|lyric\s*video|lyrics?|letra|visualizer|official\s*visualizer|hd|4k|8k|hq|mv|m/v|remastered(?:\s*\d{4})?|explicit|clean|audio|video|sub\.?\s*español|subtitulado|full\s*audio|prod\.?[^\)\]]*|feat\.?[^\)\]]*|ft\.?[^\)\]]*|live(?:\s*[^\)\]]*)?)\s*[\)\]]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ytTrailingJunkRegex = Regex(
+        """\s*[-–|]?\s*\b(?:official\s*(?:music\s*)?video|video\s*oficial|official\s*audio|audio\s*oficial|lyric\s*video|lyrics|letra|hd|4k|mv|remastered(?:\s*\d{4})?)\b\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val featuringInlineRegex = Regex("""\s+\b(?:feat\.?|ft\.?|featuring)\b.*$""", RegexOption.IGNORE_CASE)
+    private val channelSuffixRegex = Regex("""\s*(?:-\s*Topic|\bVEVO|\bOfficial|\bOficial)$""", RegexOption.IGNORE_CASE)
+    private val genericArtistSet = setOf(
+        "", "unknown", "<unknown>", "artista desconocido", "recien agregados",
+        "descargas", "mi favs", "music", "base-musica", "queue", "cola youtube"
+    )
+    private val variantWordsRegex = Regex(
+        """\b(remix|slowed|reverb|sped\s*up|nightcore|instrumental|karaoke|live|en\s*vivo|acoustic|acústico|cover)\b""",
         RegexOption.IGNORE_CASE
     )
 
+    private const val INTRO_BREAK_MIN_MS = 7_000L
+    private const val INTER_VERSE_GAP_MIN_MS = 10_000L
+    private const val DEFAULT_PRE_BREAK_HOLD_MS = 3_500L
+    private const val EXPLICIT_EMPTY_GAP_MIN_MS = 6_500L
+
     fun formatTimestamp(ms: Long): String {
-        if (ms < 0L) return "--:--"
+        if (ms < 0L) return ""
         val totalSec = ms / 1000L
         val mins = totalSec / 60L
         val secs = totalSec % 60L
-        return String.format("%02d:%02d", mins, secs)
+        return String.format(Locale.US, "%02d:%02d", mins, secs)
     }
 
     fun hasSyncedTimestamps(lines: List<LyricLine>): Boolean {
-        return lines.count { it.timeMs >= 0L } >= 2
+        return lines.count { it.timeMs >= 0L && !it.isInstrumental } >= 2
+    }
+
+    fun hasVariantKeyword(text: String): Boolean = variantWordsRegex.containsMatchIn(text)
+
+    fun extractVideoId(input: String?): String? {
+        if (input.isNullOrBlank()) return null
+        val ytRegex = Regex("""(?:youtube\.com/(?:watch\?[^#\s]*v=|shorts/|embed/|v/)|youtu\.be/|LIVE_STREAM\|[^|]*\||PENDING_YT\|)([a-zA-Z0-9_-]{11})""")
+        ytRegex.find(input)?.let { return it.groupValues[1] }
+        val pipeParts = input.split("|")
+        if (pipeParts.size >= 2 && pipeParts[1].length == 11) return pipeParts[1]
+        return null
+    }
+
+    /** Normaliza título y artista limpiando etiquetas basura de YouTube y separando "Artista - Canción". */
+    fun normalizeMetadata(rawTitle: String, rawArtist: String): Pair<String, String> {
+        var artist = rawArtist.replace("_", " ").trim()
+        artist = artist.replace(channelSuffixRegex, "").replace(Regex("""\s{2,}"""), " ").trim()
+        if (artist.lowercase(Locale.ROOT) in genericArtistSet) artist = ""
+
+        var title = rawTitle.replace("_", " ").trim()
+        repeat(2) {
+            title = title.replace(ytJunkBracketsRegex, " ")
+                .replace(ytTrailingJunkRegex, " ")
+                .replace(Regex("""\s{2,}"""), " ")
+                .trim()
+        }
+
+        val sepMatch = Regex("""\s+[-–—]\s+""").find(title)
+        if (sepMatch != null) {
+            val left = title.substring(0, sepMatch.range.first).trim()
+            val right = title.substring(sepMatch.range.last + 1).trim()
+            if (left.isNotBlank() && right.isNotBlank()) {
+                if (artist.isBlank()) {
+                    artist = left.replace(channelSuffixRegex, "").trim()
+                    title = right
+                } else if (left.equals(artist, ignoreCase = true) ||
+                    left.contains(artist, ignoreCase = true) ||
+                    artist.contains(left, ignoreCase = true)
+                ) {
+                    if (artist.length > left.length) artist = left
+                    title = right
+                }
+            }
+        }
+
+        artist = artist.replace(featuringInlineRegex, "").replace(Regex("""\s{2,}"""), " ").trim()
+        title = title.replace(featuringInlineRegex, "").replace(Regex("""\s{2,}"""), " ").trim()
+        return Pair(artist, title)
+    }
+
+    fun isLocalAudioPath(songPath: String?): Boolean {
+        if (songPath.isNullOrBlank()) return false
+        return !songPath.startsWith("LIVE_STREAM|") && !songPath.startsWith("PENDING_YT|")
+    }
+
+    fun findSidecarLrc(audioFile: File): File? {
+        val parent = audioFile.parentFile ?: return null
+        val exact = File(parent, "${audioFile.nameWithoutExtension}.lrc")
+        if (exact.exists() && exact.length() > 0L) return exact
+        parent.listFiles()?.forEach { cand ->
+            if (cand.isFile && cand.length() > 0L &&
+                cand.extension.equals("lrc", ignoreCase = true) &&
+                cand.nameWithoutExtension.equals(audioFile.nameWithoutExtension, ignoreCase = true)
+            ) {
+                return cand
+            }
+        }
+        return null
+    }
+
+    fun writeSidecarLrcAtomic(audioFile: File, content: String): File? {
+        val parent = audioFile.parentFile ?: return null
+        if (!parent.exists()) parent.mkdirs()
+        val target = File(parent, "${audioFile.nameWithoutExtension}.lrc")
+        val tmp = File(parent, "${audioFile.nameWithoutExtension}.lrc.tmp")
+        return try {
+            tmp.writeText(content, Charsets.UTF_8)
+            if (target.exists() && !target.delete()) {
+                // Fallback si no deja borrar previo antes de rename
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            if (target.exists() && target.length() > 0L) target else null
+        } catch (_: Exception) {
+            try { tmp.delete() } catch (_: Exception) {}
+            null
+        }
+    }
+
+    fun writeAtomicFile(target: File, content: String): Boolean {
+        val parent = target.parentFile ?: return false
+        if (!parent.exists()) parent.mkdirs()
+        val tmp = File(parent, "${target.name}.tmp")
+        return try {
+            tmp.writeText(content, Charsets.UTF_8)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            target.exists()
+        } catch (_: Exception) {
+            try { tmp.delete() } catch (_: Exception) {}
+            false
+        }
+    }
+
+    fun copySidecarLrc(sourceAudio: File, destAudio: File) {
+        try {
+            val src = findSidecarLrc(sourceAudio) ?: return
+            val dest = File(destAudio.parentFile ?: return, "${destAudio.nameWithoutExtension}.lrc")
+            if (src.canonicalPath != dest.canonicalPath) {
+                writeAtomicFile(dest, src.readText(Charsets.UTF_8))
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun renameSidecarLrc(oldAudio: File, cleanNewBaseName: String) {
+        try {
+            val src = findSidecarLrc(oldAudio) ?: return
+            val parent = oldAudio.parentFile ?: return
+            val target = File(parent, "$cleanNewBaseName.lrc")
+            if (!src.renameTo(target)) {
+                src.copyTo(target, overwrite = true)
+                src.delete()
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun deleteSidecarLrc(audioFile: File) {
+        try {
+            findSidecarLrc(audioFile)?.delete()
+        } catch (_: Exception) {}
+    }
+
+    /** Parsea un archivo LRC o texto plano completo, soportando cabeceras estándar, múltiples timestamps e intermedios instrumentales. */
+    fun parseLrcDocument(
+        raw: String,
+        titleHint: String = "",
+        artistHint: String = "",
+        source: LyricsSource = LyricsSource.LOCAL_SIDECAR
+    ): LyricsDocument {
+        var ti = titleHint.trim()
+        var ar = artistHint.trim()
+        var headerOffsetMs = 0L
+
+        val rawLines = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val timedEntries = mutableListOf<Pair<Long, String>>()
+        val plainCandidateLines = mutableListOf<String>()
+
+        for (line in rawLines) {
+            val meta = metaTagRegex.matchEntire(line)
+            if (meta != null) {
+                val key = meta.groupValues[1].lowercase(Locale.ROOT)
+                val value = meta.groupValues[2].trim()
+                when (key) {
+                    "ti" -> if (value.isNotBlank()) ti = value
+                    "ar" -> if (value.isNotBlank()) ar = value
+                    "offset" -> value.replace("+", "").trim().toLongOrNull()?.let { headerOffsetMs = it }
+                }
+                continue
+            }
+            val matches = timestampRegex.findAll(line).toList()
+            if (matches.isNotEmpty()) {
+                val lyricText = line.replace(timestampRegex, "").trim()
+                for (m in matches) {
+                    val mins = m.groupValues[1].toLongOrNull() ?: 0L
+                    val secs = m.groupValues[2].toLongOrNull() ?: 0L
+                    val fracStr = m.groupValues[3]
+                    val millis = when (fracStr.length) {
+                        0 -> 0L
+                        1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                        2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                        else -> fracStr.take(3).toLongOrNull() ?: 0L
+                    }
+                    timedEntries.add((mins * 60_000L + secs * 1_000L + millis) to lyricText)
+                }
+            } else if (!line.startsWith("[") || !line.endsWith("]") || line.length < 40) {
+                plainCandidateLines.add(line)
+            }
+        }
+
+        val nonEmptyTimedCount = timedEntries.count { it.second.isNotBlank() }
+        if (nonEmptyTimedCount >= 2) {
+            val sorted = timedEntries.sortedBy { it.first }
+            val result = mutableListOf<LyricLine>()
+
+            val firstSungIdx = sorted.indexOfFirst { it.second.isNotBlank() }
+            if (firstSungIdx >= 0 && sorted[firstSungIdx].first >= INTRO_BREAK_MIN_MS) {
+                result.add(
+                    LyricLine(
+                        timeMs = 0L,
+                        text = "• • •",
+                        endTimeMs = sorted[firstSungIdx].first,
+                        isInstrumental = true
+                    )
+                )
+            }
+
+            for (i in sorted.indices) {
+                val (tMs, txt) = sorted[i]
+                if (txt.isBlank()) {
+                    // Marcador explícito de pausa instrumental si dura al menos EXPLICIT_EMPTY_GAP_MIN_MS
+                    val nextT = sorted.drop(i + 1).firstOrNull { it.second.isNotBlank() }?.first ?: continue
+                    val prevAdded = result.lastOrNull()
+                    if (prevAdded != null && !prevAdded.isInstrumental && (nextT - tMs) >= EXPLICIT_EMPTY_GAP_MIN_MS) {
+                        result.add(LyricLine(timeMs = tMs, text = "• • •", endTimeMs = nextT, isInstrumental = true))
+                    }
+                    continue
+                }
+
+                val nextNonEmpty = sorted.drop(i + 1).firstOrNull { it.second.isNotBlank() }
+                val nextExplicitGap = sorted.drop(i + 1).firstOrNull()?.takeIf { it.second.isBlank() }?.first
+                val nextStopMs = when {
+                    nextExplicitGap != null && nextExplicitGap > tMs -> nextExplicitGap
+                    nextNonEmpty != null -> nextNonEmpty.first
+                    else -> tMs + 4_500L
+                }
+
+                val hasImplicitLongBreak = nextExplicitGap == null &&
+                    nextNonEmpty != null &&
+                    (nextNonEmpty.first - tMs) >= INTER_VERSE_GAP_MIN_MS
+
+                val lineEnd = if (hasImplicitLongBreak) {
+                    tMs + DEFAULT_PRE_BREAK_HOLD_MS
+                } else {
+                    nextStopMs.coerceAtLeast(tMs + 600L)
+                }
+
+                result.add(LyricLine(timeMs = tMs, text = txt, endTimeMs = lineEnd, isInstrumental = false))
+
+                if (hasImplicitLongBreak && nextNonEmpty != null) {
+                    val breakStart = tMs + DEFAULT_PRE_BREAK_HOLD_MS
+                    result.add(
+                        LyricLine(
+                            timeMs = breakStart,
+                            text = "• • •",
+                            endTimeMs = nextNonEmpty.first,
+                            isInstrumental = true
+                        )
+                    )
+                }
+            }
+
+            return LyricsDocument(
+                title = ti,
+                artist = ar,
+                source = source,
+                isSynced = true,
+                offsetMs = headerOffsetMs,
+                lines = result,
+                rawLrc = raw
+            )
+        }
+
+        // Fallback letra plana limpia
+        val plainLines = rawLines
+            .filter { metaTagRegex.matchEntire(it) == null }
+            .map { it.replace(timestampRegex, "").trim() }
+            .filter { it.isNotBlank() }
+            .map { LyricLine(timeMs = -1L, text = it, endTimeMs = -1L, isInstrumental = false) }
+
+        return LyricsDocument(
+            title = ti,
+            artist = ar,
+            source = source,
+            isSynced = false,
+            offsetMs = 0L,
+            lines = plainLines,
+            rawLrc = raw
+        )
+    }
+
+    fun parseLrc(raw: String): List<LyricLine> = parseLrcDocument(raw).lines
+
+    fun toLrcText(lines: List<LyricLine>): String {
+        val synced = lines.filter { it.timeMs >= 0L && !it.isInstrumental }
+        if (synced.isEmpty()) {
+            return lines.filter { !it.isInstrumental }.joinToString("\n") { it.text }
+        }
+        return synced.joinToString("\n") { line ->
+            val mins = line.timeMs / 60_000L
+            val secs = (line.timeMs % 60_000L) / 1000L
+            val centis = (line.timeMs % 1000L) / 10L
+            String.format(Locale.US, "[%02d:%02d.%02d] %s", mins, secs, centis, line.text)
+        }
+    }
+
+    fun serializeDocument(
+        title: String,
+        artist: String,
+        offsetMs: Long,
+        lines: List<LyricLine>
+    ): String {
+        val sb = StringBuilder()
+        if (title.isNotBlank()) sb.append("[ti:").append(title.trim()).append("]\n")
+        if (artist.isNotBlank()) sb.append("[ar:").append(artist.trim()).append("]\n")
+        sb.append("[offset:").append(offsetMs).append("]\n")
+        sb.append("[by:RellyFi]\n")
+        val body = toLrcText(lines)
+        if (body.isNotBlank()) sb.append(body)
+        return sb.toString()
+    }
+
+    /** Búsqueda binaria O(log n) para sincronización precisa a 60 fps. */
+    fun findActiveLineIndex(lines: List<LyricLine>, effectivePosMs: Long): Int {
+        if (lines.isEmpty()) return -1
+        if (lines.none { it.timeMs >= 0L }) return -1
+        var low = 0
+        var high = lines.lastIndex
+        var best = -1
+        val target = effectivePosMs + 80L
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val t = lines[mid].timeMs
+            if (t >= 0L && t <= target) {
+                best = mid
+                low = mid + 1
+            } else if (t < 0L) {
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return best
     }
 
     fun recordOriginalTitle(context: Context, songPath: String, originalTitle: String) {
@@ -50,17 +418,17 @@ object LrcManager {
                 JSONObject()
             }
             val newFile = File(songPath)
-            val newBase = newFile.nameWithoutExtension.lowercase()
+            val newBase = newFile.nameWithoutExtension.lowercase(Locale.ROOT)
             val existing = json.optString(newBase).takeIf { it.isNotBlank() }
             val finalOrig = existing ?: cleanOrig
             json.put(newBase, finalOrig)
-            json.put(newFile.name.lowercase(), finalOrig)
-            f.writeText(json.toString(), Charsets.UTF_8)
+            json.put(newFile.name.lowercase(Locale.ROOT), finalOrig)
+            writeAtomicFile(f, json.toString())
         } catch (_: Exception) {}
     }
 
     fun resolveReferenceTitle(context: Context, songPath: String, displayTitle: String): String {
-        val currentBase = if (!songPath.startsWith("LIVE_STREAM|") && !songPath.startsWith("PENDING_YT|")) {
+        val currentBase = if (isLocalAudioPath(songPath)) {
             File(songPath).nameWithoutExtension
         } else {
             displayTitle
@@ -70,8 +438,8 @@ object LrcManager {
             val f = File(lyricsDir, ".original_titles.json")
             if (f.exists()) {
                 val json = JSONObject(f.readText(Charsets.UTF_8))
-                val saved = json.optString(currentBase.lowercase()).takeIf { it.isNotBlank() }
-                    ?: json.optString(displayTitle.trim().lowercase()).takeIf { it.isNotBlank() }
+                val saved = json.optString(currentBase.lowercase(Locale.ROOT)).takeIf { it.isNotBlank() }
+                    ?: json.optString(displayTitle.trim().lowercase(Locale.ROOT)).takeIf { it.isNotBlank() }
                 if (!saved.isNullOrBlank()) {
                     return saved.replace("_", " ").trim()
                 }
@@ -80,74 +448,33 @@ object LrcManager {
         return (if (currentBase.isNotBlank()) currentBase else displayTitle).replace("_", " ").trim()
     }
 
-    fun parseLrc(raw: String): List<LyricLine> {
-        val result = mutableListOf<LyricLine>()
-        val rawLines = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        if (rawLines.isEmpty()) return emptyList()
-
-        for (line in rawLines) {
-            val matches = timestampRegex.findAll(line).toList()
-            if (matches.isNotEmpty()) {
-                val lyricText = line.replace(timestampRegex, "").trim()
-                if (lyricText.isEmpty()) continue
-                for (m in matches) {
-                    val mins = m.groupValues[1].toLongOrNull() ?: 0L
-                    val secs = m.groupValues[2].toLongOrNull() ?: 0L
-                    val fracStr = m.groupValues[3]
-                    val millis = when (fracStr.length) {
-                        0 -> 0L
-                        1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
-                        2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
-                        else -> fracStr.take(3).toLongOrNull() ?: 0L
-                    }
-                    result.add(LyricLine(mins * 60_000L + secs * 1_000L + millis, lyricText))
-                }
-            }
-        }
-
-        if (result.isEmpty()) return emptyList()
-        val sorted = result.sortedBy { it.timeMs }
-        return sorted.mapIndexed { idx, item ->
-            val nextStart = sorted.getOrNull(idx + 1)?.timeMs ?: (item.timeMs + 4000L)
-            item.copy(endTimeMs = nextStart.coerceAtLeast(item.timeMs + 600L))
-        }
-    }
-
-    fun toLrcText(lines: List<LyricLine>): String {
-        return lines.filter { it.timeMs >= 0L }.joinToString("\n") { line ->
-            val mins = line.timeMs / 60_000L
-            val secs = (line.timeMs % 60_000L) / 1000L
-            val centis = (line.timeMs % 1000L) / 10L
-            String.format("[%02d:%02d.%02d] %s", mins, secs, centis, line.text)
-        }
-    }
-
-    fun findActiveLineIndex(lines: List<LyricLine>, positionMs: Long): Int {
-        if (!hasSyncedTimestamps(lines)) return -1
-        var active = -1
-        for (i in lines.indices) {
-            val t = lines[i].timeMs
-            if (t >= 0L && t <= positionMs + 100L) {
-                active = i
-            } else if (t > positionMs + 100L) {
-                break
-            }
-        }
-        return active
-    }
-
     private fun offsetKeyFor(songPath: String, displayTitle: String): String {
-        val base = if (!songPath.startsWith("LIVE_STREAM|") && !songPath.startsWith("PENDING_YT|")) {
+        val base = if (isLocalAudioPath(songPath)) {
             File(songPath).nameWithoutExtension
         } else {
-            displayTitle
+            extractVideoId(songPath) ?: displayTitle
         }
-        return base.trim().lowercase().ifEmpty { "default_track" }
+        return base.trim().lowercase(Locale.ROOT).ifEmpty { "default_track" }
     }
 
     fun getOffsetMs(context: Context, songPath: String, displayTitle: String): Long {
+        if (isLocalAudioPath(songPath)) {
+            val sidecar = findSidecarLrc(File(songPath))
+            if (sidecar != null) {
+                return try {
+                    val doc = parseLrcDocument(sidecar.readText(Charsets.UTF_8))
+                    if (doc.offsetMs != 0L) doc.offsetMs else readLegacyOffsetMs(context, songPath, displayTitle)
+                } catch (_: Exception) {
+                    readLegacyOffsetMs(context, songPath, displayTitle)
+                }
+            }
+        }
+        return readLegacyOffsetMs(context, songPath, displayTitle)
+    }
+
+    private fun readLegacyOffsetMs(context: Context, songPath: String, displayTitle: String): Long {
         return try {
-            val lyricsDir = File(context.getExternalFilesDir(null), "Base-Lyrics").apply { mkdirs() }
+            val lyricsDir = File(context.getExternalFilesDir(null), "Base-Lyrics")
             val f = File(lyricsDir, ".offsets.json")
             if (!f.exists()) return 0L
             val json = JSONObject(f.readText(Charsets.UTF_8))
@@ -167,7 +494,25 @@ object LrcManager {
                 JSONObject()
             }
             json.put(offsetKeyFor(songPath, displayTitle), offsetMs)
-            f.writeText(json.toString(), Charsets.UTF_8)
+            writeAtomicFile(f, json.toString())
+
+            // Actualizar cabecera [offset:] dentro del archivo .lrc si existe
+            val targets = mutableListOf<File>()
+            if (isLocalAudioPath(songPath)) {
+                findSidecarLrc(File(songPath))?.let { targets.add(it) }
+            }
+            targets.add(streamCacheLrcFile(context, songPath, displayTitle))
+
+            for (lrcFile in targets) {
+                if (!lrcFile.exists() || lrcFile.length() == 0L) continue
+                val raw = lrcFile.readText(Charsets.UTF_8)
+                val updated = if (raw.contains(Regex("""\[offset:[^\]]*\]""", RegexOption.IGNORE_CASE))) {
+                    raw.replace(Regex("""\[offset:[^\]]*\]""", RegexOption.IGNORE_CASE), "[offset:$offsetMs]")
+                } else {
+                    "[offset:$offsetMs]\n$raw"
+                }
+                writeAtomicFile(lrcFile, updated)
+            }
         } catch (_: Exception) {}
     }
 
@@ -182,203 +527,86 @@ object LrcManager {
             } else {
                 JSONObject()
             }
-            if (!songPath.startsWith("LIVE_STREAM|") && !songPath.startsWith("PENDING_YT|")) {
+            if (isLocalAudioPath(songPath)) {
                 val f = File(songPath)
                 json.put(f.name, cleanUrl)
-                json.put(f.nameWithoutExtension.lowercase(), cleanUrl)
+                json.put(f.nameWithoutExtension.lowercase(Locale.ROOT), cleanUrl)
             }
+            extractVideoId(cleanUrl)?.let { vid -> json.put("vid_$vid", cleanUrl) }
             if (displayTitle.isNotBlank()) {
-                json.put(displayTitle.trim().lowercase(), cleanUrl)
+                json.put(displayTitle.trim().lowercase(Locale.ROOT), cleanUrl)
             }
-            mapFile.writeText(json.toString(), Charsets.UTF_8)
+            writeAtomicFile(mapFile, json.toString())
         } catch (_: Exception) {}
     }
 
     fun resolveVideoUrlForSong(context: Context, songPath: String, displayTitle: String): String? {
-        val ytIdRegex = Regex("""(?:youtube\.com/(?:watch\?v=|shorts/|embed/|v/)|youtu\.be/)([a-zA-Z0-9_-]{11})""")
-        ytIdRegex.find(songPath)?.let { return "https://www.youtube.com/watch?v=${it.groupValues[1]}" }
+        extractVideoId(songPath)?.let { return "https://www.youtube.com/watch?v=$it" }
         try {
             val lyricsDir = File(context.getExternalFilesDir(null), "Base-Lyrics")
             val mapFile = File(lyricsDir, ".sources.json")
             if (mapFile.exists()) {
                 val json = JSONObject(mapFile.readText(Charsets.UTF_8))
-                val base = if (!songPath.startsWith("LIVE_STREAM|") && !songPath.startsWith("PENDING_YT|")) {
-                    File(songPath).nameWithoutExtension
-                } else {
-                    displayTitle
-                }
-                for (k in listOf(base, base.lowercase(), displayTitle.trim(), displayTitle.trim().lowercase())) {
+                val base = if (isLocalAudioPath(songPath)) File(songPath).nameWithoutExtension else displayTitle
+                val normTitle = normalizeMetadata(displayTitle, "").second
+                for (k in listOf(base, base.lowercase(Locale.ROOT), displayTitle.trim(), displayTitle.trim().lowercase(Locale.ROOT), normTitle.lowercase(Locale.ROOT))) {
+                    if (k.isBlank()) continue
                     val v = json.optString(k)
-                    if (v.isNotBlank() && ytIdRegex.containsMatchIn(v)) return v
+                    if (v.isNotBlank() && extractVideoId(v) != null) return v
                 }
             }
         } catch (_: Exception) {}
         return null
     }
 
-    fun saveCustomLrcForTrack(context: Context, songPath: String, displayTitle: String, rawContent: String): List<LyricLine> {
-        val ref = resolveReferenceTitle(context, songPath, displayTitle)
-        if (isNonOfficialCandidate(ref)) return emptyList()
+    fun streamCacheLrcFile(context: Context, songPath: String, displayTitle: String): File {
         val lyricsDir = File(context.getExternalFilesDir(null), "Base-Lyrics").apply { mkdirs() }
-        val safeBaseName = if (songPath.startsWith("LIVE_STREAM|") || songPath.startsWith("PENDING_YT|")) {
-            ref.replace(Regex("""[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"""), "").trim().ifEmpty { "stream_track" }
+        val vid = extractVideoId(songPath)
+        val safeName = if (vid != null) {
+            "yt_$vid"
         } else {
-            File(songPath).nameWithoutExtension
+            val ref = resolveReferenceTitle(context, songPath, displayTitle)
+            ref.replace(Regex("""[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"""), "")
+                .trim()
+                .ifEmpty { "stream_track" }
         }
-        val parsed = parseLrc(rawContent)
-        if (!hasSyncedTimestamps(parsed)) return emptyList()
-        val outFile = File(lyricsDir, "$safeBaseName.lrc")
-        outFile.writeText(toLrcText(parsed), Charsets.UTF_8)
-        return parsed
+        return File(lyricsDir, "$safeName.lrc")
     }
 
-    fun searchSyncedLyricsByQuery(context: Context, songPath: String, displayTitle: String, customQuery: String): List<LyricLine> {
-        val q = customQuery.trim()
-        if (q.isEmpty() || isNonOfficialCandidate(q)) return emptyList()
-        try {
-            val searchUrl = "https://lrclib.net/api/search?q=" + URLEncoder.encode(q, "UTF-8")
-            val searchJson = httpGet(searchUrl)
-            if (searchJson != null) {
-                val arr = JSONArray(searchJson)
-                for (i in 0 until arr.length()) {
-                    val item = arr.getJSONObject(i)
-                    val cand = "${item.optString("artistName")} ${item.optString("trackName")} ${item.optString("albumName")}"
-                    if (isNonOfficialCandidate(cand)) continue
-                    val synced = item.optString("syncedLyrics")
-                    if (synced.isNotBlank() && synced != "null") {
-                        val parsed = parseLrc(synced)
-                        if (hasSyncedTimestamps(parsed)) {
-                            saveCustomLrcForTrack(context, songPath, displayTitle, synced)
-                            return parsed
-                        }
-                    }
-                }
+    fun saveCustomLrcForTrack(
+        context: Context,
+        songPath: String,
+        displayTitle: String,
+        rawContent: String,
+        artistHint: String = "",
+        source: LyricsSource = LyricsSource.MANUAL
+    ): LyricsDocument {
+        val (cleanArtist, cleanTrack) = normalizeMetadata(displayTitle, artistHint)
+        val titleOut = cleanTrack.ifBlank { displayTitle }
+        val doc = parseLrcDocument(rawContent, titleHint = titleOut, artistHint = cleanArtist, source = source)
+        val existingOffset = if (doc.offsetMs != 0L) doc.offsetMs else getOffsetMs(context, songPath, displayTitle)
+        val serialized = serializeDocument(titleOut, cleanArtist, existingOffset, doc.lines)
+
+        if (isLocalAudioPath(songPath)) {
+            val audioFile = File(songPath)
+            if (audioFile.exists() || audioFile.parentFile != null) {
+                writeSidecarLrcAtomic(audioFile, serialized)
             }
-        } catch (_: Exception) {}
-        return emptyList()
-    }
-
-    private fun isNonOfficialCandidate(text: String): Boolean {
-        return nonOfficialRegex.containsMatchIn(text)
-    }
-
-    private fun cleanOfficialQueryParts(rawTitle: String): Pair<String, String> {
-        val cleaned = rawTitle
-            .replace(Regex("""\s*[-–_]\s*(Topic|Official\s*Audio|Audio\s*Oficial|Oficial|Official|Music|Records|Entertainment|Channel|TV|HD|4K|Audio)(\s|$)""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\(.*?\)"""), "")
-            .replace(Regex("""\[.*?\]"""), "")
-            .replace("_", " ")
-            .replace(Regex("""\s{2,}"""), " ")
-            .trim()
-
-        val sepIdx = cleaned.indexOf(" - ")
-        return if (sepIdx > 0) {
-            val artist = cleaned.substring(0, sepIdx).trim()
-            val track = cleaned.substring(sepIdx + 3).trim()
-            Pair(artist, track)
         } else {
-            Pair("", cleaned)
+            writeAtomicFile(streamCacheLrcFile(context, songPath, displayTitle), serialized)
         }
+        return doc.copy(offsetMs = existingOffset)
     }
 
     fun fetchOrLoadLyrics(context: Context, songPath: String, displayTitle: String, forceRefresh: Boolean = false): List<LyricLine> {
-        val referenceTitle = resolveReferenceTitle(context, songPath, displayTitle)
-        if (isNonOfficialCandidate(referenceTitle)) {
-            return emptyList()
-        }
-
-        val lyricsDir = File(context.getExternalFilesDir(null), "Base-Lyrics").apply { mkdirs() }
-        val safeBaseName = if (songPath.startsWith("LIVE_STREAM|") || songPath.startsWith("PENDING_YT|")) {
-            referenceTitle.replace(Regex("""[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"""), "").trim().ifEmpty { "stream_track" }
-        } else {
-            File(songPath).nameWithoutExtension
-        }
-
-        val sidecarLrc = if (!songPath.startsWith("LIVE_STREAM|") && !songPath.startsWith("PENDING_YT|")) {
-            File(File(songPath).parentFile, "$safeBaseName.lrc")
-        } else null
-        val cachedLrc = File(lyricsDir, "$safeBaseName.lrc")
-
-        if (!forceRefresh) {
-            if (sidecarLrc != null && sidecarLrc.exists() && sidecarLrc.length() > 0L) {
-                val parsed = parseLrc(sidecarLrc.readText(Charsets.UTF_8))
-                if (hasSyncedTimestamps(parsed)) return parsed
-            }
-            if (cachedLrc.exists() && cachedLrc.length() > 0L) {
-                val parsed = parseLrc(cachedLrc.readText(Charsets.UTF_8))
-                if (hasSyncedTimestamps(parsed)) return parsed
-            }
-        }
-
-        val (artist, track) = cleanOfficialQueryParts(referenceTitle)
-        if (track.isBlank()) return emptyList()
-
-        try {
-            if (artist.isNotBlank()) {
-                val directUrl = "https://lrclib.net/api/get?track_name=" +
-                    URLEncoder.encode(track, "UTF-8") +
-                    "&artist_name=" + URLEncoder.encode(artist, "UTF-8")
-                val directJson = httpGet(directUrl)
-                if (directJson != null) {
-                    val obj = JSONObject(directJson)
-                    val trackName = obj.optString("trackName")
-                    val artistName = obj.optString("artistName")
-                    val albumName = obj.optString("albumName")
-                    if (!isNonOfficialCandidate("$artistName $trackName $albumName")) {
-                        val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
-                        if (!synced.isNullOrBlank()) {
-                            val parsed = parseLrc(synced)
-                            if (hasSyncedTimestamps(parsed)) {
-                                cachedLrc.writeText(synced, Charsets.UTF_8)
-                                return parsed
-                            }
-                        }
-                    }
-                }
-            }
-
-            val q = if (artist.isNotBlank()) "$artist $track" else track
-            val searchUrl = "https://lrclib.net/api/search?q=" + URLEncoder.encode(q, "UTF-8")
-            val searchJson = httpGet(searchUrl)
-            if (searchJson != null) {
-                val arr = JSONArray(searchJson)
-                for (i in 0 until arr.length()) {
-                    val item = arr.getJSONObject(i)
-                    val candTitle = item.optString("trackName")
-                    val candArtist = item.optString("artistName")
-                    val candAlbum = item.optString("albumName")
-                    if (isNonOfficialCandidate("$candArtist $candTitle $candAlbum")) continue
-
-                    val synced = item.optString("syncedLyrics")
-                    if (synced.isNotBlank() && synced != "null") {
-                        val parsed = parseLrc(synced)
-                        if (hasSyncedTimestamps(parsed)) {
-                            cachedLrc.writeText(synced, Charsets.UTF_8)
-                            return parsed
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-
-        return emptyList()
-    }
-
-    private fun httpGet(urlStr: String): String? {
-        return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6500
-                readTimeout = 6500
-                setRequestProperty("User-Agent", "RellyFi-Android/1.0")
-                doInput = true
-                connect()
-            }
-            val code = conn.responseCode
-            val body = if (code == 200) conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } else null
-            conn.disconnect()
-            body
-        } catch (_: Exception) {
-            null
+        return kotlinx.coroutines.runBlocking {
+            LyricsRepository.resolveLyricsForTrack(
+                context = context,
+                songPath = songPath,
+                displayTitle = displayTitle,
+                durationHintSec = 0,
+                forceRefresh = forceRefresh
+            )?.lines.orEmpty()
         }
     }
 }
@@ -387,7 +615,7 @@ class KaraokeLineView(context: Context) : LinearLayout(context) {
     var progressRatio: Float = 0f
         set(value) {
             val clamped = value.coerceIn(0f, 1f)
-            if (kotlin.math.abs(field - clamped) > 0.01f) {
+            if (kotlin.math.abs(field - clamped) > 0.008f) {
                 field = clamped
                 invalidate()
             }
@@ -399,17 +627,27 @@ class KaraokeLineView(context: Context) : LinearLayout(context) {
                 invalidate()
             }
         }
-    var sweepColor: Int = Color.parseColor("#66FFFFFF")
+    var isDarkMode: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    var isInstrumentalLine: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
 
     val txtTime: TextView
     val txtLyric: TextView
 
     private val basePillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2.5f
-    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val pillRect = RectF()
     private val clipRounded = Path()
 
@@ -424,13 +662,15 @@ class KaraokeLineView(context: Context) : LinearLayout(context) {
         txtTime = TextView(context).apply {
             textSize = 11f
             typeface = Typeface.MONOSPACE
-            alpha = 0.65f
+            fontFeatureSettings = "tnum"
             setPadding(0, 0, 18, 0)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
         }
         txtLyric = TextView(context).apply {
             textSize = 14.5f
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         addView(txtTime)
@@ -441,20 +681,41 @@ class KaraokeLineView(context: Context) : LinearLayout(context) {
         if (isCurrentLine && width > 0 && height > 0) {
             pillRect.set(2f, 2f, width - 2f, height - 2f)
             clipRounded.reset()
-            clipRounded.addRoundRect(pillRect, 24f, 24f, Path.Direction.CW)
+            clipRounded.addRoundRect(pillRect, 22f, 22f, Path.Direction.CW)
 
-            basePillPaint.color = Color.parseColor("#2A000000")
-            canvas.drawRoundRect(pillRect, 24f, 24f, basePillPaint)
+            basePillPaint.color = if (isDarkMode) Color.argb(26, 255, 255, 255) else Color.argb(20, 0, 0, 0)
+            canvas.drawRoundRect(pillRect, 22f, 22f, basePillPaint)
 
             canvas.save()
             canvas.clipPath(clipRounded)
-            sweepPaint.color = sweepColor
+            sweepPaint.color = if (isDarkMode) Color.argb(54, 255, 255, 255) else Color.argb(40, 0, 0, 0)
             canvas.drawRect(0f, 0f, width * progressRatio, height.toFloat(), sweepPaint)
             canvas.restore()
-
-            borderPaint.color = Color.parseColor("#AAFFFFFF")
-            canvas.drawRoundRect(pillRect, 24f, 24f, borderPaint)
         }
+
+        if (isInstrumentalLine && width > 0 && height > 0) {
+            val baseColor = if (isDarkMode) Color.WHITE else Color.BLACK
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val spacing = resources.displayMetrics.density * 14f
+            val baseRadius = resources.displayMetrics.density * 3.4f
+
+            for (idx in 0..2) {
+                val threshold = idx / 3f
+                val pulse = if (isCurrentLine) {
+                    val local = ((progressRatio - threshold) * 3f).coerceIn(0f, 1f)
+                    if (local > 0f) (0.55f + 0.45f * local) else 0.35f
+                } else {
+                    0.35f
+                }
+                val r = if (isCurrentLine && progressRatio >= threshold) baseRadius * 1.22f else baseRadius
+                dotPaint.color = baseColor
+                dotPaint.alpha = (pulse * 255f).toInt().coerceIn(85, 255)
+                canvas.drawCircle(cx + (idx - 1) * spacing, cy, r, dotPaint)
+            }
+            return
+        }
+
         super.onDraw(canvas)
     }
 }

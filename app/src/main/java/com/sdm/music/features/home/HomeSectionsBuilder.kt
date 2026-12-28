@@ -71,22 +71,27 @@ class HomeSectionsBuilder(
                 val card = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(12).toFloat()
-                        setColor(Color.argb(46, 255, 255, 255))
-                        setStroke(dp(1), Color.argb(45, 255, 255, 255))
+                    background = FrostedGlassDrawable().apply {
+                        cornerRadius = dp(18).toFloat()
+                        setColor(Color.argb(64, 0, 0, 0))
                     }
-                    layoutParams = LinearLayout.LayoutParams(0, dp(58), 1f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(60), 1f).apply {
                         if (i == 0) marginEnd = dp(5) else marginStart = dp(5)
                     }
                     clipToOutline = true
+                    outlineProvider = ViewOutlineProvider.BACKGROUND
+                    attachElasticPressFeedback(0.97f)
                 }
 
                 val img = ImageView(context).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
+                    layoutParams = LinearLayout.LayoutParams(dp(50), dp(50)).apply {
+                        marginStart = dp(5)
+                    }
+                    clipToOutline = true
+                    outlineProvider = SharedOutlines.rounded(dp(14).toFloat())
                 }
-                coverArtManager.bindPlaylistCover(folder, img, dp(58))
+                coverArtManager.bindPlaylistCover(folder, img, dp(50))
 
                 val info = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
@@ -271,16 +276,16 @@ class HomeSectionsBuilder(
 
     private fun createRecPlaceholder(): FrameLayout = FrameLayout(context).apply {
         tag = tagRecPlaceholder
-        background = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
-            setColor(Color.argb(30, 255, 255, 255))
+        background = FrostedGlassDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.argb(28, 255, 255, 255))
         }
-        layoutParams = LinearLayout.LayoutParams(0, dp(124), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
+        layoutParams = LinearLayout.LayoutParams(0, dp(126), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
         addView(TextView(context).apply {
             text = "…"
             textSize = 16f
             gravity = Gravity.CENTER
-            setTextColor(Color.argb(120, 255, 255, 255))
+            setTextColor(Color.argb(180, 255, 255, 255))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -298,13 +303,14 @@ class HomeSectionsBuilder(
     ): FrameLayout {
         val card = FrameLayout(context).apply {
             tag = tagRecCard
-            background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setColor(Color.argb(38, 255, 255, 255))
+            background = FrostedGlassDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.argb(40, 0, 0, 0))
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(124), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(126), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
             clipToOutline = true
-            outlineProvider = SharedOutlines.rounded(dp(14).toFloat())
+            outlineProvider = SharedOutlines.rounded(dp(18).toFloat())
+            attachElasticPressFeedback(0.95f)
         }
 
         val cover = ImageView(context).apply {
@@ -345,7 +351,7 @@ class HomeSectionsBuilder(
         }
         val artistTv = TextView(context).apply {
             textSize = 9f
-            setTextColor(Color.argb(175, 255, 255, 255))
+            setTextColor(Color.argb(190, 255, 255, 255))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -386,9 +392,8 @@ class HomeSectionsBuilder(
         val artistTv = textBox.getChildAt(1) as TextView
 
         badge.text = item.badge
-        badge.setTextColor(
-            if (androidx.core.graphics.ColorUtils.calculateLuminance(accentColor) > 0.45) Color.BLACK else Color.WHITE
-        )
+        val invertedInk = bestOnColor(accentColor)
+        badge.setTextColor(invertedInk)
         (badge.background as? GradientDrawable)?.setColor(accentColor)
 
         titleTv.text = item.title
@@ -478,6 +483,7 @@ class HomeSectionsBuilder(
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
                     setPadding(dp(4), dp(4), dp(4), dp(4))
+                    attachElasticPressFeedback(0.94f)
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                         setMargins(dp(4), 0, dp(4), 0)
                     }

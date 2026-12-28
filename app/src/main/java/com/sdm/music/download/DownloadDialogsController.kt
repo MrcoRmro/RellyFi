@@ -59,6 +59,8 @@ class DownloadDialogsController(
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
+
     fun loadExternalImageAsync(urlString: String, imageView: ImageView) {
         if (urlString.isEmpty()) return
         scope.launch(Dispatchers.IO) {
@@ -120,49 +122,77 @@ class DownloadDialogsController(
     }
 
     fun mostrarDialogoOpcionesDescarga() {
+        val t = theme()
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 30, 50, 20)
         }
+
+        val rowStream = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(3) }
+        }
+        applyM3SegmentedBackground(rowStream, 0, 2, t, ::dp, isActive = false, outerDp = 20, innerDp = 8, onElevatedSurface = true)
 
         val swStreamOnly = Switch(activity).apply {
             text = "Reproducir sin descargar"
-            textSize = 16f
+            textSize = 15f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(neutralPrimaryInk(t))
             isChecked = isStreamOnlyEnabled()
-            setPadding(10, 25, 10, 10)
+            setPadding(0, 0, 0, dp(4))
+            styleM3Switch(this, t)
             setOnCheckedChangeListener { _, checked ->
                 setStreamOnlyEnabled(checked)
                 prefs().edit().putBoolean("STREAM_ONLY_MODE", checked).apply()
             }
         }
-
         val descStreamOnly = TextView(activity).apply {
             text = "Activado: reproduce solo por internet sin guardar archivos. Desactivado: reproduce al instante y descarga en segundo plano."
             textSize = 12f
-            alpha = 0.75f
-            setPadding(10, 0, 10, 25)
+            setTextColor(neutralSecondaryInk(t, 0.74f))
         }
+        rowStream.addView(swStreamOnly)
+        rowStream.addView(descStreamOnly)
+
+        val rowVideo = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        applyM3SegmentedBackground(rowVideo, 1, 2, t, ::dp, isActive = false, outerDp = 20, innerDp = 8, onElevatedSurface = true)
 
         val swAutoVideo = Switch(activity).apply {
             text = "Descargar videoclip automáticamente"
-            textSize = 16f
+            textSize = 15f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(neutralPrimaryInk(t))
             isChecked = isAutoDownloadVideoEnabled()
-            setPadding(10, 20, 10, 20)
+            styleM3Switch(this, t)
             setOnCheckedChangeListener { _, checked ->
                 setAutoDownloadVideoEnabled(checked)
                 prefs().edit().putBoolean("AUTO_DOWNLOAD_VIDEO", checked).apply()
             }
         }
+        rowVideo.addView(swAutoVideo)
 
-        container.addView(swStreamOnly)
-        container.addView(descStreamOnly)
-        container.addView(swAutoVideo)
+        container.addView(rowStream)
+        container.addView(rowVideo)
 
-        AlertDialog.Builder(activity)
-            .setTitle("Opciones de descargas")
-            .setView(container)
-            .setPositiveButton("Listo", null)
-            .show()
+        showM3ExpressiveDialog(
+            activity = activity,
+            t = t,
+            dp = ::dp,
+            title = "Opciones de descargas",
+            contentView = container,
+            positiveText = "Listo"
+        )
     }
 
     fun getCachedStreams(ytUrl: String): CachedStream? {
@@ -177,21 +207,34 @@ class DownloadDialogsController(
     }
 
     suspend fun resolveDirectAudioStreamUrl(ytUrl: String): String? = withContext(Dispatchers.IO) {
-        getCachedStreams(ytUrl)?.audioUrl?.let { return@withContext it }
-
-        try {
-            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().apply {
-                addOption("--no-playlist")
-                addOption("--no-warnings")
-                addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-                addOption("--get-url")
+        getCachedStreams(ytUrl)?.audioUrl?.let { cachedAudio ->
+            if (FastAudioStreamCache.getIfValid(ytUrl) == null) {
+                val vid = FastAudioStreamCache.extractVideoId(ytUrl)
+                FastAudioStreamCache.put(
+                    ytUrl,
+                    CachedAudioStream(
+                        videoId = vid.ifBlank { ytUrl },
+                        directUrl = cachedAudio,
+                        title = "",
+                        ext = if (cachedAudio.contains("mime=audio%2Fwebm", true) || cachedAudio.contains("mime=audio/webm", true)) "webm" else "m4a",
+                        contentLength = FastAudioDownloadEngine.extractContentLengthFromUrl(cachedAudio),
+                        userAgent = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36",
+                        sourceClient = "STREAM_CACHE"
+                    )
+                )
             }
-            val response = YoutubeDL.getInstance().execute(req, null, null)
-            val audioUrl = response.out
-                ?.lineSequence()
-                ?.map { it.trim() }
-                ?.firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
+            return@withContext cachedAudio
+        }
 
+        val startMs = android.os.SystemClock.elapsedRealtime()
+        try {
+            logRellyDl("START [ResolveAudioUrl] +0ms url=$ytUrl")
+            val resolved = FastAudioDownloadEngine.resolveStreamForPlayback(
+                context = activity,
+                ytUrl = ytUrl,
+                tag = "ResolveAudioUrl"
+            )
+            val audioUrl = resolved?.directUrl
             if (audioUrl != null) {
                 val prev = getCachedStreams(ytUrl)
                 streamCache[ytUrl] = CachedStream(
@@ -201,7 +244,9 @@ class DownloadDialogsController(
                 )
             }
             audioUrl
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - startMs
+            logRellyDl("FINISH_ERROR [ResolveAudioUrl] +${elapsedMs}ms url=$ytUrl error=${e.message?.lineSequence()?.firstOrNull()}")
             null
         }
     }
@@ -209,18 +254,33 @@ class DownloadDialogsController(
     suspend fun resolveDirectVideoStreamUrl(ytUrl: String): String? = withContext(Dispatchers.IO) {
         getCachedStreams(ytUrl)?.videoUrl?.let { return@withContext it }
 
+        val startMs = android.os.SystemClock.elapsedRealtime()
         try {
-            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().apply {
+            val req = YoutubeDLRequest(ytUrl).applySensitiveBypass(activity).apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("-f", "bestvideo[height<=480][ext=mp4]/bestvideo[height<=480]/best[height<=480]/best")
                 addOption("--get-url")
             }
-            val response = YoutubeDL.getInstance().execute(req, null, null)
+            logRellyDl(
+                "START [ResolveVideoUrl] +0ms url=$ytUrl " +
+                    "cacheDir=${req.hasOption("--cache-dir")} noMtime=${req.hasOption("--no-mtime")}"
+            )
+            val (response, engineMode) = YtDlpConcurrencyGuard.secondaryBackground {
+                YtDlpConcurrencyGuard.awaitDownloadsIdle()
+                YtDlpWarmEngine.execute(
+                    context = activity,
+                    request = req,
+                    tag = "ResolveVideoUrl"
+                )
+            }
             val videoUrl = response.out
-                ?.lineSequence()
-                ?.map { it.trim() }
-                ?.firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
+                .lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
+
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - startMs
+            logRellyDl("FINISH_OK [ResolveVideoUrl] +${elapsedMs}ms engine=$engineMode resolved=${videoUrl != null} url=$ytUrl")
 
             if (videoUrl != null) {
                 val prev = getCachedStreams(ytUrl)
@@ -231,7 +291,9 @@ class DownloadDialogsController(
                 )
             }
             videoUrl
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - startMs
+            logRellyDl("FINISH_ERROR [ResolveVideoUrl] +${elapsedMs}ms url=$ytUrl error=${e.message?.lineSequence()?.firstOrNull()}")
             null
         }
     }
@@ -255,7 +317,7 @@ class DownloadDialogsController(
 
         scope.launch {
             val streamUrl = resolveDirectAudioStreamUrl(ytUrl)
-            if (streamUrl != null) {
+            if (streamUrl != null && isTvMode()) {
                 scope.launch { resolveDirectVideoStreamUrl(ytUrl) }
             }
             var liveEntry: String? = null
@@ -351,15 +413,22 @@ class DownloadDialogsController(
 
         scope.launch(Dispatchers.IO) {
             try {
-                val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().apply {
+                val req = YoutubeDLRequest(ytUrl).applySensitiveBypass(activity).apply {
                     addOption("--no-playlist")
-                    addOption("-f", "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best[ext=mp4]")
-                    addOption("--merge-output-format", "mp4")
+                    addOption("--no-warnings")
+                    addOption("--newline")
+                    addOption("-f", "bestvideo[height<=480][ext=mp4]/best[height<=480][ext=mp4]/best[ext=mp4]")
                     addOption("--concurrent-fragments", "4")
                     addOption("-o", outputFile.absolutePath)
                 }
-                com.sdm.music.YtDlpConcurrencyGuard.background {
-                    YoutubeDL.getInstance().execute(req, null, null)
+                com.sdm.music.YtDlpConcurrencyGuard.secondaryBackground {
+                    YtDlpConcurrencyGuard.awaitDownloadsIdle()
+                    executeYtDlpTrackedDownload(
+                        request = req,
+                        tag = "AutoVideoClip",
+                        url = ytUrl,
+                        folderName = "Base-Videos"
+                    )
                 }
             } catch (_: Exception) {
                 if (outputFile.exists() && outputFile.length() == 0L) outputFile.delete()
@@ -382,59 +451,75 @@ class DownloadDialogsController(
         val t = theme()
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 40, 50, 40)
         }
         val inputUrl = EditText(activity).apply {
             hint = "Enlace de la playlist (YouTube)"
-            applyContrastingInput(t.isDark)
+            styleM3DialogEditText(this, t, ::dp)
             if (initialUrl.isNotEmpty()) setText(initialUrl)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
         }
         val inputFolder = EditText(activity).apply {
             hint = "Nombre de carpeta destino (opcional)"
-            applyContrastingInput(t.isDark)
+            styleM3DialogEditText(this, t, ::dp)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
         container.addView(inputUrl)
         container.addView(inputFolder)
 
-        AlertDialog.Builder(activity)
-            .setTitle("Descargar Playlist Inteligente")
-            .setMessage("Se registrarán las canciones en la cola persistente sin descargar audio de inmediato. Luego WorkManager las descargará una a una en segundo plano.")
-            .setView(container)
-            .setPositiveButton("Registrar y Descargar") { _, _ ->
+        showM3ExpressiveDialog(
+            activity = activity,
+            t = t,
+            dp = ::dp,
+            title = "Descargar Playlist Inteligente",
+            message = "Se registrarán las canciones en la cola persistente sin descargar audio de inmediato. Luego WorkManager las descargará una a una en segundo plano.",
+            contentView = container,
+            positiveText = "Registrar y Descargar",
+            onPositive = { dlg ->
                 val url = inputUrl.text.toString().trim()
                 val folder = inputFolder.text.toString().trim().takeIf { it.isNotBlank() }
                 if (url.isEmpty()) {
                     Toast.makeText(activity, "Por favor ingresa un enlace válido", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
+                    return@showM3ExpressiveDialog
                 }
+                dlg.dismiss()
 
-                val progressDialog = AlertDialog.Builder(activity)
-                    .setTitle("Analizando Playlist")
-                    .setMessage("Extrayendo lista de canciones sin descargar...")
-                    .setCancelable(false)
-                    .create()
-                progressDialog.show()
+                val (progressDialog, progressMsgTv) = showM3ExpressiveProgressDialog(
+                    activity = activity,
+                    t = theme(),
+                    dp = ::dp,
+                    title = "Analizando Playlist",
+                    initialMessage = "Extrayendo lista de canciones sin descargar..."
+                )
 
                 registerPlaylistForDownload(
                     url,
                     folder,
-                    { status -> progressDialog.setMessage(status) },
+                    { status -> progressMsgTv.text = status },
                     { count, folderName ->
-                        try { if (progressDialog.isShowing) progressDialog.dismiss() } catch (e: Exception) {}
+                        try { if (progressDialog.isShowing) progressDialog.dismiss() } catch (_: Exception) {}
                         if (count > 0) {
-                            AlertDialog.Builder(activity)
-                                .setTitle("Playlist Registrada")
-                                .setMessage("Se añadieron $count canciones a la cola de SQLite.\n\nLa descarga se procesará una a una en segundo plano con notificación activa. Si se corta internet o se cierra la app, se reanudará automáticamente.")
-                                .setPositiveButton("Entendido", null)
-                                .show()
+                            showM3ExpressiveDialog(
+                                activity = activity,
+                                t = theme(),
+                                dp = ::dp,
+                                title = "Playlist Registrada",
+                                message = "Se añadieron $count canciones a la cola de SQLite.\n\nLa descarga se procesará una a una en segundo plano con notificación activa. Si se corta internet o se cierra la app, se reanudará automáticamente.",
+                                positiveText = "Entendido"
+                            )
                             loadLocalMusic()
                         } else {
-                            Toast.makeText(activity, "$folderName", Toast.LENGTH_LONG).show()
+                            Toast.makeText(activity, folderName, Toast.LENGTH_LONG).show()
                         }
                     }
                 )
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+            },
+            negativeText = "Cancelar"
+        )
     }
 }

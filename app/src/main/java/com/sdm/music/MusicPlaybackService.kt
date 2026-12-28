@@ -399,16 +399,14 @@ class MusicPlaybackService : Service() {
             val targetIndex = currentIndex
             streamResolveJob = serviceScope.launch(Dispatchers.IO) {
                 val directUrl = try {
-                    val req = YoutubeDLRequest(ytUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, ytUrl) } }.also { saveRellySourceUrl(ytUrl) }.apply {
-                        addOption("--no-playlist")
-                        addOption("--no-warnings")
-                        addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-                        addOption("--get-url")
-                    }
-                    YoutubeDL.getInstance().execute(req, null, null).out
-                        ?.lineSequence()
-                        ?.map { it.trim() }
-                        ?.firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
+                    getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, ytUrl, rawTitle) }
+                    saveRellySourceUrl(ytUrl, rawTitle)
+                    FastAudioDownloadEngine.resolveStreamForPlayback(
+                        context = this@MusicPlaybackService,
+                        ytUrl = ytUrl,
+                        tag = "ServicePendingYt",
+                        titleHint = rawTitle
+                    )?.directUrl
                 } catch (_: Exception) {
                     null
                 }
@@ -756,6 +754,11 @@ class MusicPlaybackService : Service() {
             .setOngoing(true).setOnlyAlertOnce(true).build()
     }
 
+    fun refreshCurrentAlbumArt() {
+        val currentPath = getCurrentSongPath() ?: return
+        loadAlbumArtAsync(currentPath)
+    }
+
     private fun loadAlbumArtAsync(songPath: String) {
         artJob?.cancel()
         artJob = serviceScope.launch(Dispatchers.IO) {
@@ -774,22 +777,29 @@ class MusicPlaybackService : Service() {
                         conn.disconnect()
                     }
                 } else {
-                    val mmr = MediaMetadataRetriever()
-                    mmr.setDataSource(songPath)
-                    val pic = mmr.embeddedPicture
-                    if (pic != null) {
-                        bmp = BitmapFactory.decodeByteArray(pic, 0, pic.size)
-                    } else {
-                        val baseName = File(songPath).nameWithoutExtension
-                        val dir = File(songPath).parentFile
-                        val cover = dir?.listFiles()?.firstOrNull {
-                            it.name.startsWith(baseName) && (it.name.endsWith(".jpg") || it.name.endsWith(".png"))
-                        }
-                        if (cover != null) {
-                            bmp = BitmapFactory.decodeFile(cover.absolutePath)
+                    val audioFile = File(songPath)
+                    // 1. Priorizar portada sidecar (.jpg/.jpeg/.png/.webp) junto al audio.
+                    val sidecar = CoverArtManager.findSidecarCover(audioFile)
+                    if (sidecar != null) {
+                        bmp = BitmapFactory.decodeFile(sidecar.absolutePath)
+                    }
+                    // 2. Fallback: carátula incrustada o primer frame para .mp4 antiguos.
+                    if (bmp == null && audioFile.exists()) {
+                        val mmr = MediaMetadataRetriever()
+                        try {
+                            mmr.setDataSource(songPath)
+                            val pic = mmr.embeddedPicture
+                            bmp = if (pic != null) {
+                                BitmapFactory.decodeByteArray(pic, 0, pic.size)
+                            } else if (audioFile.extension.equals("mp4", ignoreCase = true)) {
+                                mmr.getFrameAtTime(2_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            } else {
+                                null
+                            }
+                        } finally {
+                            try { mmr.release() } catch (_: Exception) {}
                         }
                     }
-                    mmr.release()
                 }
             } catch (_: Exception) {}
 

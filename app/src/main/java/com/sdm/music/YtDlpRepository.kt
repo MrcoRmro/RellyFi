@@ -158,20 +158,12 @@ class YtDlpRepository(private val context: Context) {
             }
         }
         try {
-            ensureInitialized()
-            val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId").applySensitiveBypass()
-            request.addOption("--no-playlist")
-            request.addOption("--no-warnings")
-            request.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-            request.addOption("-g")
-
-            val response = YtDlpConcurrencyGuard.foreground {
-                YoutubeDL.getInstance().execute(request, null, null)
-            }
-            val url = response.out.lineSequence()
-                .map { it.trim() }
-                .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
-                .orEmpty()
+            val resolved = FastAudioDownloadEngine.resolveStreamForPlayback(
+                context = context,
+                ytUrl = "https://www.youtube.com/watch?v=$videoId",
+                tag = "RepoGetStream"
+            )
+            val url = resolved?.directUrl.orEmpty()
             if (url.isNotEmpty()) {
                 if (streamUrlCache.size > 200) streamUrlCache.clear()
                 streamUrlCache[videoId] = Pair(url, now)

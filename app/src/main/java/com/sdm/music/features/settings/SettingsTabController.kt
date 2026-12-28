@@ -5,12 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
@@ -18,7 +21,6 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.LifecycleCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,6 +31,7 @@ import java.security.MessageDigest
 /** Vistas de la pestaña Ajustes (MainActivity las asigna a sus propiedades lateinit). */
 class SettingsViews(
     val root: LinearLayout,
+    val contentContainer: LinearLayout,
     val txtSettingsHeader: TextView,
     val btnCambiarTema: Button,
     val switchCrossfade: Switch,
@@ -58,6 +61,7 @@ class SettingsTabController(
     private val isCrossfadeEnabled: () -> Boolean,
     private val onCrossfadeChanged: (Boolean) -> Unit,
     // Tema
+    private val theme: () -> ThemeColors,
     private val animateThemeTransition: (ThemeColors) -> Unit,
     private val isTvMode: () -> Boolean,
     private val getDynamicThemeMode: () -> DynamicThemeMode,
@@ -69,92 +73,457 @@ class SettingsTabController(
     private val mostrarDialogoOpcionesDescarga: () -> Unit
 ) {
 
+    private var txtSettingsHeaderRef: TextView? = null
+    private var txtPlaybackHeaderRef: TextView? = null
+    private var btnCambiarTemaRef: Button? = null
+    private var themeSubLabelRef: TextView? = null
+    private var themeCardRef: LinearLayout? = null
+    private var switchRowRef: LinearLayout? = null
+    private var switchRef: Switch? = null
+    private var switchSubRef: TextView? = null
+    private var downloadsRowRef: LinearLayout? = null
+    private var btnOpcionesDescargaRef: Button? = null
+    private var downloadsSubRef: TextView? = null
+    private var sleepRowRef: LinearLayout? = null
+    private var btnSleepTimerRef: Button? = null
+    private var sleepSubRef: TextView? = null
+    private var txtAboutHeaderRef: TextView? = null
+    private var updateRowRef: LinearLayout? = null
+    private var btnCheckUpdatesRef: Button? = null
+    private var updateSubRef: TextView? = null
+
+    private fun currentThemeLabel(): String {
+        val mode = getDynamicThemeMode()
+        return if (mode.isDynamic) {
+            mode.displayName
+        } else {
+            prefs().getString("APP_THEME", "Blanco con rojo") ?: "Blanco con rojo"
+        }
+    }
+
     fun buildSettingsView(pageLayoutParams: ViewGroup.LayoutParams): SettingsViews {
-        val root = LinearLayout(activity).apply { layoutParams = pageLayoutParams; orientation = LinearLayout.VERTICAL }
+        val t0 = theme()
+        val root = LinearLayout(activity).apply {
+            layoutParams = pageLayoutParams
+            orientation = LinearLayout.VERTICAL
+            markSkipMonoTree()
+        }
         val settingsScroll = ScrollView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
             overScrollMode = android.view.View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(20))
             clipToPadding = false
         }
         val settingsContent = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 140, 40, dp(96))
+            setPadding(dp(16), dp(56), dp(16), dp(24))
         }
-        val txtSettingsHeader = TextView(activity).apply { text = "Ajustes del Sistema"; textSize = 22f; setPadding(0, 20, 0, 30); setTypeface(null, Typeface.BOLD) }
-        val btnCambiarTema = Button(activity).apply { text = "Cambiar Tema Visual"; setOnClickListener { mostrarSelectorTemas() }; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 20) } }
-        val txtHeaderPlayback = TextView(activity).apply { text = "Ajustes de Reproducción"; textSize = 22f; setPadding(0, 60, 0, 30); setTypeface(null, Typeface.BOLD) }
+
+        val txtSettingsHeader = TextView(activity).apply {
+            text = "APARIENCIA Y SISTEMA"
+            textSize = 11.5f
+            letterSpacing = 0.11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(8), dp(4), dp(10))
+        }
+        txtSettingsHeaderRef = txtSettingsHeader
+
+        // Tarjeta agrupada 1: Apariencia (item único con esquinas de 24dp)
+        val themeCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(18) }
+            attachElasticPressFeedback(0.98f)
+            setOnClickListener { mostrarSelectorTemas() }
+        }
+        themeCardRef = themeCard
+
+        val btnCambiarTema = Button(activity).apply {
+            text = "Tema Visual"
+            isAllCaps = false
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            background = null
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { mostrarSelectorTemas() }
+        }
+        btnCambiarTemaRef = btnCambiarTema
+
+        val themeSubLabel = TextView(activity).apply {
+            text = "Activo: ${currentThemeLabel()}"
+            textSize = 12.5f
+        }
+        themeSubLabelRef = themeSubLabel
+
+        themeCard.addView(btnCambiarTema)
+        themeCard.addView(themeSubLabel)
+
+        val txtHeaderPlayback = TextView(activity).apply {
+            text = "REPRODUCCIÓN Y DESCARGAS"
+            textSize = 11.5f
+            letterSpacing = 0.11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(4), dp(4), dp(10))
+        }
+        txtPlaybackHeaderRef = txtHeaderPlayback
+
+        // Bloque agrupado 2 (3 ítems segmentados: 22dp / 8dp / 22dp)
+        val switchRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(13), dp(14), dp(13))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(3) }
+        }
+        switchRowRef = switchRow
+
         val switchCrossfade = Switch(activity).apply {
             text = "Fundido Suave (Fade Out)"
-            textSize = 16f
+            textSize = 15.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             isChecked = isCrossfadeEnabled()
-            setPadding(40, 40, 40, 40)
+            setPadding(0, 0, 0, dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnCheckedChangeListener { _, checked ->
                 onCrossfadeChanged(checked)
                 prefs().edit().putBoolean("CROSSFADE", checked).apply()
             }
         }
-        val btnSleepTimer = Button(activity).apply { text = "Temporizador de Apagado"; setOnClickListener { mostrarDialogoSleepTimer() }; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 20, 0, 20) } }
+        switchRef = switchCrossfade
 
-        val btnOpcionesDescarga = Button(activity).apply {
-            text = "Opciones de descargas"
-            setOnClickListener { mostrarDialogoOpcionesDescarga() }
+        val switchSub = TextView(activity).apply {
+            text = "Suaviza el volumen durante los últimos segundos de cada pista"
+            textSize = 12f
+        }
+        switchSubRef = switchSub
+        switchRow.addView(switchCrossfade)
+        switchRow.addView(switchSub)
+
+        val downloadsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(13), dp(16), dp(13))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 10, 0, 20) }
+            ).apply { bottomMargin = dp(3) }
+            attachElasticPressFeedback(0.98f)
+            setOnClickListener { mostrarDialogoOpcionesDescarga() }
         }
+        downloadsRowRef = downloadsRow
 
-        settingsContent.addView(txtSettingsHeader); settingsContent.addView(btnCambiarTema); settingsContent.addView(txtHeaderPlayback); settingsContent.addView(switchCrossfade); settingsContent.addView(btnOpcionesDescarga); settingsContent.addView(btnSleepTimer)
+        val btnOpcionesDescarga = Button(activity).apply {
+            text = "Opciones de descargas"
+            isAllCaps = false
+            textSize = 15.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            background = null
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { mostrarDialogoOpcionesDescarga() }
+        }
+        btnOpcionesDescargaRef = btnOpcionesDescarga
+
+        val downloadsSub = TextView(activity).apply {
+            text = "Modo streaming, guardado local y descarga automática de videoclips"
+            textSize = 12f
+        }
+        downloadsSubRef = downloadsSub
+        downloadsRow.addView(btnOpcionesDescarga)
+        downloadsRow.addView(downloadsSub)
+
+        val sleepRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            attachElasticPressFeedback(0.98f)
+            setOnClickListener { mostrarDialogoSleepTimer() }
+        }
+        sleepRowRef = sleepRow
+
+        val btnSleepTimer = Button(activity).apply {
+            text = "Temporizador de Apagado"
+            isAllCaps = false
+            textSize = 15.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            background = null
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { mostrarDialogoSleepTimer() }
+        }
+        btnSleepTimerRef = btnSleepTimer
+
+        val sleepSub = TextView(activity).apply {
+            text = "Detiene la música automáticamente tras el intervalo elegido"
+            textSize = 12f
+        }
+        sleepSubRef = sleepSub
+        sleepRow.addView(btnSleepTimer)
+        sleepRow.addView(sleepSub)
+
+        val installedVersion = UpdateChecker.getInstalledVersionName(activity)
+        val txtAboutHeader = TextView(activity).apply {
+            text = "VERSIÓN Y ACTUALIZACIONES"
+            textSize = 11.5f
+            letterSpacing = 0.11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(18), dp(4), dp(10))
+        }
+        txtAboutHeaderRef = txtAboutHeader
+
+        val updateRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+            attachElasticPressFeedback(0.98f)
+            setOnClickListener {
+                Toast.makeText(activity, "Comprobando actualizaciones...", Toast.LENGTH_SHORT).show()
+                UpdateChecker.verificarActualizacion(
+                    activity = activity,
+                    forzar = true,
+                    activeTheme = theme(),
+                    showUpToDateToast = true
+                )
+            }
+        }
+        updateRowRef = updateRow
+
+        val btnCheckUpdates = Button(activity).apply {
+            text = "RellyFi v$installedVersion"
+            isAllCaps = false
+            textSize = 15.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            background = null
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                Toast.makeText(activity, "Comprobando actualizaciones...", Toast.LENGTH_SHORT).show()
+                UpdateChecker.verificarActualizacion(
+                    activity = activity,
+                    forzar = true,
+                    activeTheme = theme(),
+                    showUpToDateToast = true
+                )
+            }
+        }
+        btnCheckUpdatesRef = btnCheckUpdates
+
+        val updateSub = TextView(activity).apply {
+            text = "Toca para buscar nuevas versiones en GitHub"
+            textSize = 12f
+        }
+        updateSubRef = updateSub
+        updateRow.addView(btnCheckUpdates)
+        updateRow.addView(updateSub)
+
+        settingsContent.addView(txtSettingsHeader)
+        settingsContent.addView(themeCard)
+        settingsContent.addView(txtHeaderPlayback)
+        settingsContent.addView(switchRow)
+        settingsContent.addView(downloadsRow)
+        settingsContent.addView(sleepRow)
+        settingsContent.addView(txtAboutHeader)
+        settingsContent.addView(updateRow)
         settingsScroll.addView(settingsContent)
         root.addView(settingsScroll)
 
-        return SettingsViews(root, txtSettingsHeader, btnCambiarTema, switchCrossfade, btnOpcionesDescarga, btnSleepTimer)
+        applyTheme(t0)
+        return SettingsViews(root, settingsContent, txtSettingsHeader, btnCambiarTema, switchCrossfade, btnOpcionesDescarga, btnSleepTimer)
+    }
+
+    fun applyTheme(t: ThemeColors) {
+        val primary = neutralPrimaryInk(t)
+        val secondary = neutralSecondaryInk(t, 0.74f)
+
+        txtSettingsHeaderRef?.apply {
+            setTextColor(primary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        txtPlaybackHeaderRef?.apply {
+            setTextColor(primary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+
+        themeCardRef?.let { card ->
+            applyM3SegmentedBackground(card, 0, 1, t, dp, isActive = false, outerDp = 24, innerDp = 8)
+        }
+        btnCambiarTemaRef?.apply {
+            setTextColor(primary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        themeSubLabelRef?.apply {
+            text = "Activo: ${currentThemeLabel()}"
+            setTextColor(secondary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+
+        val groupRows = listOfNotNull(switchRowRef, downloadsRowRef, sleepRowRef)
+        groupRows.forEachIndexed { idx, row ->
+            applyM3SegmentedBackground(row, idx, groupRows.size, t, dp, isActive = false, outerDp = 22, innerDp = 8)
+        }
+
+        switchRef?.apply {
+            setTextColor(primary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            styleM3Switch(this, t)
+        }
+        switchSubRef?.apply {
+            setTextColor(secondary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+
+        btnOpcionesDescargaRef?.apply {
+            setTextColor(primary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        downloadsSubRef?.apply {
+            setTextColor(secondary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+
+        btnSleepTimerRef?.apply {
+            setTextColor(primary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        sleepSubRef?.apply {
+            setTextColor(secondary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+
+        txtAboutHeaderRef?.apply {
+            setTextColor(primary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        updateRowRef?.let { row ->
+            applyM3SegmentedBackground(row, 0, 1, t, dp, isActive = false, outerDp = 24, innerDp = 8)
+        }
+        btnCheckUpdatesRef?.apply {
+            setTextColor(primary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        updateSubRef?.apply {
+            setTextColor(secondary)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
     }
 
     fun mostrarDialogoSleepTimer() {
-        val options = arrayOf("Desactivar", "15 minutos", "30 minutos", "45 minutos", "60 minutos")
-        AlertDialog.Builder(activity).setTitle("Apagar música en...").setItems(options) { _, w ->
+        val options = listOf("Desactivar", "15 minutos", "30 minutos", "45 minutos", "60 minutos")
+        showM3ExpressiveItemsDialog(
+            activity = activity,
+            t = theme(),
+            dp = dp,
+            title = "Apagar música en...",
+            items = options
+        ) { w ->
             handler.removeCallbacksAndMessages("SLEEP_TIMER")
-            if (w == 0) { Toast.makeText(activity, "Temporizador desactivado", Toast.LENGTH_SHORT).show(); return@setItems }
-            val mins = w * 15; handler.postDelayed({ if (isAudioPlaying()) pausePlayback(); Toast.makeText(activity, "Música apagada", Toast.LENGTH_LONG).show() }, "SLEEP_TIMER", (mins * 60 * 1000).toLong())
+            if (w == 0) {
+                Toast.makeText(activity, "Temporizador desactivado", Toast.LENGTH_SHORT).show()
+                return@showM3ExpressiveItemsDialog
+            }
+            val mins = w * 15
+            handler.postDelayed(
+                {
+                    if (isAudioPlaying()) pausePlayback()
+                    Toast.makeText(activity, "Música apagada", Toast.LENGTH_LONG).show()
+                },
+                "SLEEP_TIMER",
+                (mins * 60 * 1000).toLong()
+            )
             Toast.makeText(activity, "La música se pausará en $mins minutos", Toast.LENGTH_SHORT).show()
-        }.show()
+        }
     }
 
     fun mostrarSelectorTemas() {
-        val dynamicOptions = arrayOf(DynamicThemeMode.DARK.displayName)
+        val dynamicOptions = arrayOf(
+            DynamicThemeMode.DARK.displayName,
+            DynamicThemeMode.LIGHT.displayName
+        )
         val staticNames = THEMES.keys.toTypedArray()
-        val allOptions = dynamicOptions + staticNames
+        val allOptions = (dynamicOptions + staticNames).toList()
 
         val currentMode = getDynamicThemeMode()
         val savedName = prefs().getString("APP_THEME", "Blanco con rojo") ?: "Blanco con rojo"
         val checkedIndex = when (currentMode) {
             DynamicThemeMode.DARK -> 0
+            DynamicThemeMode.LIGHT -> 1
             DynamicThemeMode.OFF -> {
                 val idx = staticNames.indexOf(savedName)
-                if (idx >= 0) dynamicOptions.size + idx else 1
+                if (idx >= 0) dynamicOptions.size + idx else 2
             }
         }
 
-        AlertDialog.Builder(activity)
-            .setTitle("Tema Visual")
-            .setSingleChoiceItems(allOptions, checkedIndex) { dialog, which ->
-                if (which == 0) {
+        showM3ExpressiveItemsDialog(
+            activity = activity,
+            t = theme(),
+            dp = dp,
+            title = "Tema Visual",
+            items = allOptions,
+            checkedIndex = checkedIndex
+        ) { which ->
+            when (which) {
+                0 -> {
                     setDynamicThemeMode(DynamicThemeMode.DARK)
                     prefs().edit().putString("APP_THEME", DynamicThemeMode.DARK.prefKey).apply()
                     onDynamicThemeEnabled()
-                } else {
+                }
+                1 -> {
+                    setDynamicThemeMode(DynamicThemeMode.LIGHT)
+                    prefs().edit().putString("APP_THEME", DynamicThemeMode.LIGHT.prefKey).apply()
+                    onDynamicThemeEnabled()
+                }
+                else -> {
                     val selectedName = allOptions[which]
                     setDynamicThemeMode(DynamicThemeMode.OFF)
                     prefs().edit().putString("APP_THEME", selectedName).apply()
                     stopLiveVideoTheme()
                     animateThemeTransition(THEMES[selectedName] ?: THEMES["Blanco con rojo"]!!)
                 }
-                dialog.dismiss()
             }
-            .setNegativeButton("Cancelar", null)
-            .show()
+            themeSubLabelRef?.text = "Activo: ${currentThemeLabel()}"
+        }
     }
 
     fun solicitarExencionBateria() {
@@ -219,20 +588,22 @@ class SettingsTabController(
             return
         }
 
-        val options = arrayOf("Elegir imagen de galería", "Restaurar imagen original")
-        AlertDialog.Builder(activity)
-            .setTitle(title)
-            .setItems(options) { _, which ->
-                if (which == 0) {
-                    launchPicker()
-                } else {
-                    coverArtManager().resetCustomCover(type, key)
-                    onUpdated(null)
-                    Toast.makeText(activity, "Imagen restaurada", Toast.LENGTH_SHORT).show()
-                }
+        val options = listOf("Elegir imagen de galería", "Restaurar imagen original")
+        showM3ExpressiveItemsDialog(
+            activity = activity,
+            t = theme(),
+            dp = dp,
+            title = title,
+            items = options
+        ) { which ->
+            if (which == 0) {
+                launchPicker()
+            } else {
+                coverArtManager().resetCustomCover(type, key)
+                onUpdated(null)
+                Toast.makeText(activity, "Imagen restaurada", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        }
     }
 
     fun refreshIfCurrentTrackMatches(trackPath: String, customBitmap: Bitmap?) {
@@ -277,3 +648,4 @@ class SettingsTabController(
         return File(getBaseMusicDirectory(), ".artist_covers/$safe.jpg").exists()
     }
 }
+

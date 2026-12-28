@@ -2,7 +2,6 @@ package com.sdm.music
 
 import android.app.Activity
 import android.graphics.Color
-import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
@@ -11,7 +10,6 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -20,6 +18,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.LifecycleCoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -43,6 +42,7 @@ class SearchTabController(
     private val contentFrame: () -> View?,
     private val playlistViews: () -> PlaylistsViews,
     private val getMapPlaylists: () -> Map<String, List<String>>,
+    private val getCurrentPlayingPath: () -> String? = { null },
     private val loadCoverListAsync: (String, ImageView) -> Unit,
     private val loadExternalImageAsync: (String, ImageView) -> Unit,
     private val playQueue: (label: String, queue: MutableList<String>, index: Int) -> Unit,
@@ -56,6 +56,19 @@ class SearchTabController(
 
     private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
 
+    private var ytSearchBar: M3ExpressiveSearchBar? = null
+    private var rootCard: LinearLayout? = null
+    private var rootCardDrawable: FrostedGlassDrawable? = null
+    private var btnDoSearchRef: Button? = null
+    private var btnDownloadPlaylistRef: Button? = null
+    private var txtQueueStatusRef: TextView? = null
+    private var resultContainerRef: LinearLayout? = null
+    private var filterChipsRow: LinearLayout? = null
+    private var filterChips: List<ExpressiveMorphChip> = emptyList()
+    private var channelsGroup: LinearLayout? = null
+    private var songsGroup: LinearLayout? = null
+    private var activeFilterIndex: Int = 0 // 0=Todo, 1=Canciones, 2=Canales
+
     /** Filtro local: se engancha al EditText de la pestaña Playlist con addTextChangedListener(...). */
     fun localSearchWatcher(): TextWatcher = object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -65,29 +78,83 @@ class SearchTabController(
             val t = theme()
             val query = s.toString().lowercase()
             if (query.isEmpty()) {
-                v.scrollFoldersView.visibility = View.VISIBLE; v.playlistSongsContainer.visibility = View.GONE
+                v.scrollFoldersView.visibility = View.VISIBLE
+                v.playlistSongsContainer.visibility = View.GONE
             } else {
-                v.scrollFoldersView.visibility = View.GONE; v.playlistSongsContainer.visibility = View.VISIBLE; v.songsListVerticalContainer.removeAllViews(); v.txtFolderTitle.text = "Resultados"; v.btnSelectMode.visibility = View.GONE; v.btnDeleteSelected.visibility = View.GONE
+                v.scrollFoldersView.visibility = View.GONE
+                v.playlistSongsContainer.visibility = View.VISIBLE
+                v.songsListVerticalContainer.markSkipMonoTree()
+                v.songsListVerticalContainer.removeAllViews()
+                v.txtFolderTitle.text = "Resultados"
+                v.btnSelectMode.visibility = View.GONE
+                v.btnDeleteSelected.visibility = View.GONE
+
                 val results = mutableListOf<String>()
-                for ((_, songs) in getMapPlaylists()) { for (song in songs) { if (song.lowercase().contains(query)) results.add(song) } }
+                for ((_, songs) in getMapPlaylists()) {
+                    for (song in songs) {
+                        if (song.lowercase().contains(query)) results.add(song)
+                    }
+                }
+                val currentPlaying = getCurrentPlayingPath()
+                val coverSize = dp(50)
                 results.forEachIndexed { idx, songPath ->
-                    val songRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(25, 25, 25, 25); background = getGlassDrawable(t.isDark); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 8, 0, 8) }; setOnClickListener { playQueue("Búsqueda", results, idx) } }
-                    val imgCover = ImageView(activity).apply { layoutParams = LinearLayout.LayoutParams(130, 130).apply { setMargins(0, 0, 30, 0) }; scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true; outlineProvider = object : ViewOutlineProvider() { override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, 20f) } }; setBackgroundColor(Color.parseColor(if (t.isDark) "#2A2A2A" else "#E0E0E0")) }
+                    val isPlaying = currentPlaying != null && songPath == currentPlaying
+                    val songRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        tag = songPath
+                        markSkipMonoTree()
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { setMargins(0, 0, 0, dp(3)) }
+                        attachElasticPressFeedback(0.98f)
+                        setOnClickListener { playQueue("Búsqueda", results, idx) }
+                    }
+                    applyM3SegmentedBackground(songRow, idx, results.size, t, ::dp, isActive = isPlaying, outerDp = 22, innerDp = 8)
+
+                    val imgCover = ImageView(activity).apply {
+                        layoutParams = LinearLayout.LayoutParams(coverSize, coverSize).apply { marginEnd = dp(12) }
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        clipToOutline = true
+                        outlineProvider = SharedOutlines.rounded(dp(14).toFloat())
+                        setBackgroundColor(m3ChipBg(t, active = false))
+                    }
                     loadCoverListAsync(songPath, imgCover)
-                    val txtName = TextView(activity).apply { text = songPath.substringAfterLast("/").substringBeforeLast(".").replace("_", " "); textSize = 15f; applyContrastingText(t.isDark); layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
-                    songRow.addView(imgCover); songRow.addView(txtName); v.songsListVerticalContainer.addView(songRow)
+
+                    val txtName = TextView(activity).apply {
+                        text = songPath.substringAfterLast("/").substringBeforeLast(".").replace("_", " ")
+                        textSize = 14.5f
+                        typeface = if (isPlaying) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(neutralPrimaryInk(t))
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    songRow.addView(imgCover)
+                    songRow.addView(txtName)
+                    v.songsListVerticalContainer.addView(songRow)
                 }
             }
         }
     }
 
-    /** Construye el rectángulo de búsqueda desplegable: barra arriba + 2 botones abajo + canales y canciones. */
+    /** Construye el contenedor desplegable de búsqueda con barra cápsula, filtros conectados y filas segmentadas. */
     fun buildSearchView(pageLayoutParams: ViewGroup.LayoutParams): SearchViews {
+        val t0 = theme()
+        val cardBg = FrostedGlassDrawable().apply { cornerRadius = dp(26).toFloat() }
+        rootCardDrawable = cardBg
+
         val root = LinearLayout(activity).apply {
             layoutParams = pageLayoutParams
             orientation = LinearLayout.VERTICAL
+            markSkipMonoTree()
+            background = cardBg
             setPadding(dp(14), dp(14), dp(14), dp(14))
         }
+        rootCard = root
+
         val txtSearchHeader = TextView(activity).apply {
             text = "BUSCAR EN YOUTUBE"
             textSize = 11f
@@ -96,23 +163,25 @@ class SearchTabController(
         }
         val resultContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            markSkipMonoTree()
+            setPadding(dp(2), dp(6), dp(2), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(10), 0, 0) }
+            ).apply { setMargins(0, dp(8), 0, 0) }
             visibility = View.GONE
         }
-        val inputYtSearch = EditText(activity).apply {
-            hint = "Canción, artista o canal..."
-            setSingleLine(true)
+        resultContainerRef = resultContainer
+
+        val searchBar = M3ExpressiveSearchBar(
+            context = activity,
+            dp = ::dp,
+            hintText = "Canción, artista o canal...",
+            showActionButton = true
+        )
+        ytSearchBar = searchBar
+        val inputYtSearch = searchBar.input.apply {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            textSize = 14f
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(10)) }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -124,6 +193,11 @@ class SearchTabController(
                 }
             })
         }
+        root.addView(txtSearchHeader)
+        root.addView(searchBar.root, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) })
 
         val buttonsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -141,14 +215,14 @@ class SearchTabController(
             typeface = Typeface.DEFAULT_BOLD
             minHeight = 0
             minimumHeight = 0
-            setPadding(dp(10), dp(11), dp(10), dp(11))
-            background = getGlassDrawable(theme().isDark)
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            ).apply { marginEnd = dp(6) }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply { cornerRadius = dp(22).toFloat() }
+            attachElasticPressFeedback(0.94f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
         }
+        btnDoSearchRef = btnDoSearch
 
         val btnDownloadPlaylist = Button(activity).apply {
             text = "Descargar playlist por enlace"
@@ -159,36 +233,38 @@ class SearchTabController(
             ellipsize = TextUtils.TruncateAt.END
             minHeight = 0
             minimumHeight = 0
-            setPadding(dp(10), dp(11), dp(10), dp(11))
-            background = getGlassDrawable(theme().isDark)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = FrostedGlassDrawable().apply { cornerRadius = dp(22).toFloat() }
+            attachElasticPressFeedback(0.95f)
             setOnClickListener { mostrarDialogoDescargaPlaylist("") }
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1.45f
-            ).apply { marginStart = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.45f).apply {
+                marginStart = dp(6)
+            }
         }
+        btnDownloadPlaylistRef = btnDownloadPlaylist
 
         buttonsRow.addView(btnDoSearch)
         buttonsRow.addView(btnDownloadPlaylist)
 
         val txtDownloadQueueStatus = TextView(activity).apply {
-            textSize = 12.5f
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = FrostedGlassDrawable().apply { cornerRadius = dp(18).toFloat() }
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(8), 0, 0) }
         }
+        txtQueueStatusRef = txtDownloadQueueStatus
 
-        root.addView(txtSearchHeader)
-        root.addView(inputYtSearch)
         root.addView(buttonsRow)
         root.addView(txtDownloadQueueStatus)
         root.addView(resultContainer)
 
+        searchBar.actionBtn?.setOnClickListener { btnDoSearch.performClick() }
         inputYtSearch.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
                 btnDoSearch.performClick()
@@ -218,18 +294,63 @@ class SearchTabController(
                 val songs = songsDeferred.await()
 
                 resultContainer.removeAllViews()
+                channelsGroup = null
+                songsGroup = null
+                filterChips = emptyList()
+                filterChipsRow = null
+                activeFilterIndex = 0
+
                 if (channels.isNotEmpty() || songs.isNotEmpty()) {
+                    // Grupo conectado de filtros M3 Expressive (Todo | Canciones | Canales)
+                    if (channels.isNotEmpty() && songs.isNotEmpty()) {
+                        val chipRow = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = dp(10) }
+                        }
+                        val labels = listOf("Todo", "Canciones", "Canales")
+                        val chips = labels.mapIndexed { idx, label ->
+                            ExpressiveMorphChip(
+                                context = activity,
+                                inactiveRadiusPx = dp(10).toFloat(),
+                                activeRadiusPx = dp(22).toFloat()
+                            ).apply {
+                                text = label
+                                textSize = 12f
+                                setPadding(dp(10), dp(8), dp(10), dp(8))
+                                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                    if (idx > 0) marginStart = dp(4)
+                                }
+                                setSelectedState(idx == activeFilterIndex, t, animate = false)
+                                setOnClickListener {
+                                    activeFilterIndex = idx
+                                    updateFilterState(theme())
+                                }
+                            }
+                        }
+                        chips.forEach { chipRow.addView(it) }
+                        filterChipsRow = chipRow
+                        filterChips = chips
+                        resultContainer.addView(chipRow)
+                    }
+
                     if (channels.isNotEmpty()) {
-                        val lblChannels = TextView(activity).apply {
+                        val chSection = LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                        }
+                        chSection.addView(TextView(activity).apply {
                             text = "CANALES"
-                            textSize = 11.5f
+                            textSize = 11f
+                            letterSpacing = 0.10f
                             typeface = Typeface.DEFAULT_BOLD
                             setPadding(dp(4), dp(2), dp(4), dp(6))
-                            applyContrastingText(t.isDark)
-                        }
-                        resultContainer.addView(lblChannels)
+                            setTextColor(neutralPrimaryInk(t))
+                        })
 
-                        for (ch in channels) {
+                        channels.forEachIndexed { idx, ch ->
                             val chTitle = ch["title"].orEmpty()
                             val chUrl = ch["url"].orEmpty()
                             val chAvatar = ch["thumbnail"].orEmpty()
@@ -241,23 +362,20 @@ class SearchTabController(
                                 layoutParams = LinearLayout.LayoutParams(
                                     LinearLayout.LayoutParams.MATCH_PARENT,
                                     LinearLayout.LayoutParams.WRAP_CONTENT
-                                ).apply { setMargins(0, dp(3), 0, dp(5)) }
-                                background = getGlassDrawable(t.isDark)
+                                ).apply { setMargins(0, 0, 0, dp(3)) }
+                                attachElasticPressFeedback(0.98f)
                             }
+                            applyM3SegmentedBackground(chRow, idx, channels.size, t, ::dp, isActive = false, outerDp = 22, innerDp = 8)
 
-                            val avatarSize = dp(48)
+                            val avatarSize = dp(46)
                             val imgAvatar = ImageView(activity).apply {
                                 layoutParams = LinearLayout.LayoutParams(avatarSize, avatarSize).apply {
                                     marginEnd = dp(12)
                                 }
                                 scaleType = ImageView.ScaleType.CENTER_CROP
                                 clipToOutline = true
-                                outlineProvider = object : ViewOutlineProvider() {
-                                    override fun getOutline(view: View, outline: Outline) {
-                                        outline.setOval(0, 0, view.width, view.height)
-                                    }
-                                }
-                                setBackgroundColor(Color.parseColor(if (t.isDark) "#2E2E38" else "#DCDCE4"))
+                                outlineProvider = SharedOutlines.oval
+                                setBackgroundColor(m3ChipBg(t, active = false))
                             }
                             if (chAvatar.isNotBlank()) {
                                 loadExternalImageAsync(chAvatar, imgAvatar)
@@ -275,30 +393,33 @@ class SearchTabController(
                                 typeface = Typeface.DEFAULT_BOLD
                                 maxLines = 1
                                 ellipsize = TextUtils.TruncateAt.END
-                                applyContrastingText(t.isDark)
+                                setTextColor(neutralPrimaryInk(t))
                             }
                             val handleHint = chUrl.substringAfter("youtube.com/", "").ifBlank { "Canal de YouTube" }
                             val txtChSub = TextView(activity).apply {
-                                text = "Canal • $handleHint"
+                                text = "Canal · $handleHint"
                                 textSize = 11.5f
-                                alpha = 0.75f
                                 maxLines = 1
                                 ellipsize = TextUtils.TruncateAt.END
-                                applyContrastingText(t.isDark)
+                                setTextColor(neutralSecondaryInk(t, 0.74f))
                             }
                             textCol.addView(txtChName)
                             textCol.addView(txtChSub)
 
+                            val badgeFill = m3ChipBg(t, active = false)
                             val badgeOpen = TextView(activity).apply {
                                 text = "Ver canal ›"
                                 textSize = 11.5f
                                 typeface = Typeface.DEFAULT_BOLD
-                                setPadding(dp(10), dp(5), dp(10), dp(5))
-                                background = GradientDrawable().apply {
-                                    cornerRadius = dp(14).toFloat()
-                                    setColor(Color.parseColor(if (t.isDark) "#26FFFFFF" else "#1A000000"))
-                                }
-                                applyContrastingText(t.isDark)
+                                setPadding(dp(11), dp(6), dp(11), dp(6))
+                                applyFrostedGlassSurface(
+                                    view = this,
+                                    t = t,
+                                    dp = ::dp,
+                                    cornerDp = 16f,
+                                    fillColor = badgeFill
+                                )
+                                setTextColor(neutralPrimaryInk(t))
                             }
 
                             chRow.setOnClickListener {
@@ -307,21 +428,26 @@ class SearchTabController(
                             chRow.addView(imgAvatar)
                             chRow.addView(textCol)
                             chRow.addView(badgeOpen)
-                            resultContainer.addView(chRow)
+                            chSection.addView(chRow)
                         }
+                        channelsGroup = chSection
+                        resultContainer.addView(chSection)
                     }
 
                     if (songs.isNotEmpty()) {
-                        val lblSongs = TextView(activity).apply {
+                        val sSection = LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                        }
+                        sSection.addView(TextView(activity).apply {
                             text = "CANCIONES"
-                            textSize = 11.5f
+                            textSize = 11f
+                            letterSpacing = 0.10f
                             typeface = Typeface.DEFAULT_BOLD
                             setPadding(dp(4), if (channels.isNotEmpty()) dp(10) else dp(2), dp(4), dp(6))
-                            applyContrastingText(t.isDark)
-                        }
-                        resultContainer.addView(lblSongs)
+                            setTextColor(neutralPrimaryInk(t))
+                        })
 
-                        for (data in songs) {
+                        songs.forEachIndexed { idx, data ->
                             val row = LinearLayout(activity).apply {
                                 orientation = LinearLayout.HORIZONTAL
                                 gravity = Gravity.CENTER_VERTICAL
@@ -329,9 +455,11 @@ class SearchTabController(
                                 layoutParams = LinearLayout.LayoutParams(
                                     LinearLayout.LayoutParams.MATCH_PARENT,
                                     LinearLayout.LayoutParams.WRAP_CONTENT
-                                ).apply { setMargins(0, dp(3), 0, dp(4)) }
-                                background = getGlassDrawable(t.isDark)
+                                ).apply { setMargins(0, 0, 0, dp(3)) }
+                                attachElasticPressFeedback(0.98f)
                             }
+                            applyM3SegmentedBackground(row, idx, songs.size, t, ::dp, isActive = false, outerDp = 22, innerDp = 8)
+
                             val thumbSize = dp(48)
                             val img = ImageView(activity).apply {
                                 layoutParams = LinearLayout.LayoutParams(thumbSize, thumbSize).apply {
@@ -339,12 +467,8 @@ class SearchTabController(
                                 }
                                 scaleType = ImageView.ScaleType.CENTER_CROP
                                 clipToOutline = true
-                                outlineProvider = object : ViewOutlineProvider() {
-                                    override fun getOutline(view: View, outline: Outline) {
-                                        outline.setRoundRect(0, 0, view.width, view.height, 18f)
-                                    }
-                                }
-                                setBackgroundColor(Color.parseColor(if (t.isDark) "#2A2A2A" else "#E0E0E0"))
+                                outlineProvider = SharedOutlines.rounded(dp(14).toFloat())
+                                setBackgroundColor(m3ChipBg(t, active = false))
                             }
                             val thumbUrl = data["thumbnail"] ?: ""
                             loadExternalImageAsync(thumbUrl, img)
@@ -353,7 +477,8 @@ class SearchTabController(
                             val txt = TextView(activity).apply {
                                 text = titleText
                                 textSize = 14f
-                                applyContrastingText(t.isDark)
+                                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                                setTextColor(neutralPrimaryInk(t))
                                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                                     marginEnd = dp(8)
                                 }
@@ -361,10 +486,20 @@ class SearchTabController(
                                 ellipsize = TextUtils.TruncateAt.END
                             }
                             val btnDl = ImageButton(activity).apply {
-                                setImageResource(android.R.drawable.stat_sys_download)
-                                background = null
-                                setPadding(dp(8), dp(6), dp(8), dp(6))
-                                setColorFilter(if (t.isDark) Color.WHITE else Color.BLACK)
+                                contentDescription = "Descargar canción"
+                                setImageResource(R.drawable.ic_m3_download)
+                                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                                applyFrostedGlassSurface(
+                                    view = this,
+                                    t = t,
+                                    dp = ::dp,
+                                    cornerDp = 18f,
+                                    fillColor = m3ChipBg(t, active = false)
+                                )
+                                setPadding(dp(8), dp(8), dp(8), dp(8))
+                                setColorFilter(neutralPrimaryInk(t))
+                                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+                                attachElasticPressFeedback(0.88f)
                             }
 
                             btnDl.setOnClickListener {
@@ -392,11 +527,13 @@ class SearchTabController(
                             row.addView(img)
                             row.addView(txt)
                             row.addView(btnDl)
-                            resultContainer.addView(row)
+                            sSection.addView(row)
                         }
+                        songsGroup = sSection
+                        resultContainer.addView(sSection)
                     }
 
-                    contentFrame()?.applyMonoTextTree(t.isDark)
+                    updateFilterState(t)
                     resultContainer.visibility = View.VISIBLE
                 } else {
                     Toast.makeText(activity, "No se encontró nada", Toast.LENGTH_SHORT).show()
@@ -406,6 +543,115 @@ class SearchTabController(
             }
         }
 
+        applyTheme(t0)
         return SearchViews(root, txtSearchHeader, inputYtSearch, btnDoSearch, btnDownloadPlaylist, txtDownloadQueueStatus, resultContainer)
     }
+
+    private fun updateFilterState(t: ThemeColors) {
+        filterChips.forEachIndexed { idx, chip ->
+            chip.setSelectedState(idx == activeFilterIndex, t)
+        }
+        channelsGroup?.visibility = when (activeFilterIndex) {
+            0, 2 -> View.VISIBLE
+            else -> View.GONE
+        }
+        songsGroup?.visibility = when (activeFilterIndex) {
+            0, 1 -> View.VISIBLE
+            else -> View.GONE
+        }
+    }
+
+    fun applyTheme(t: ThemeColors) {
+        val primaryInk = neutralPrimaryInk(t)
+        val secondaryInk = neutralSecondaryInk(t, 0.74f)
+
+        rootCardDrawable?.apply {
+            cornerRadius = dp(26).toFloat()
+            setColor(m3SurfaceContainer(t))
+            setStroke(0, Color.TRANSPARENT)
+        }
+        ytSearchBar?.applyTheme(t)
+
+        btnDoSearchRef?.apply {
+            (background as? GradientDrawable)?.setColor(neutralInvertedBg(t))
+            setTextColor(neutralInvertedInk(t))
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        btnDownloadPlaylistRef?.apply {
+            applyFrostedGlassSurface(
+                view = this,
+                t = t,
+                dp = ::dp,
+                cornerDp = 22f,
+                fillColor = m3ChipBg(t, active = false)
+            )
+            setTextColor(primaryInk)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        txtQueueStatusRef?.apply {
+            applyFrostedGlassSurface(
+                view = this,
+                t = t,
+                dp = ::dp,
+                cornerDp = 18f,
+                fillColor = m3ChipBg(t, active = false)
+            )
+            setTextColor(primaryInk)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+
+        filterChips.forEachIndexed { idx, chip ->
+            chip.setSelectedState(idx == activeFilterIndex, t, animate = false)
+        }
+
+        channelsGroup?.let { group ->
+            (group.getChildAt(0) as? TextView)?.apply {
+                setTextColor(primaryInk)
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+            val count = (group.childCount - 1).coerceAtLeast(0)
+            for (i in 1 until group.childCount) {
+                val row = group.getChildAt(i) as? LinearLayout ?: continue
+                applyM3SegmentedBackground(row, i - 1, count, t, ::dp, isActive = false, outerDp = 22, innerDp = 8)
+                val textCol = row.getChildAt(1) as? LinearLayout
+                (textCol?.getChildAt(0) as? TextView)?.setTextColor(primaryInk)
+                (textCol?.getChildAt(1) as? TextView)?.setTextColor(secondaryInk)
+                val badgeFill = m3ChipBg(t, active = false)
+                (row.getChildAt(2) as? TextView)?.apply {
+                    applyFrostedGlassSurface(
+                        view = this,
+                        t = t,
+                        dp = ::dp,
+                        cornerDp = 16f,
+                        fillColor = badgeFill
+                    )
+                    setTextColor(primaryInk)
+                }
+            }
+        }
+
+        songsGroup?.let { group ->
+            (group.getChildAt(0) as? TextView)?.apply {
+                setTextColor(primaryInk)
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+            val count = (group.childCount - 1).coerceAtLeast(0)
+            for (i in 1 until group.childCount) {
+                val row = group.getChildAt(i) as? LinearLayout ?: continue
+                applyM3SegmentedBackground(row, i - 1, count, t, ::dp, isActive = false, outerDp = 22, innerDp = 8)
+                (row.getChildAt(1) as? TextView)?.setTextColor(primaryInk)
+                (row.getChildAt(2) as? ImageButton)?.apply {
+                    applyFrostedGlassSurface(
+                        view = this,
+                        t = t,
+                        dp = ::dp,
+                        cornerDp = 18f,
+                        fillColor = m3ChipBg(t, active = false)
+                    )
+                    setColorFilter(primaryInk)
+                }
+            }
+        }
+    }
 }
+

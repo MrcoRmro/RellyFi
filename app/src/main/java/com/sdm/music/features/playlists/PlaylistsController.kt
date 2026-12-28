@@ -2,9 +2,9 @@ package com.sdm.music
 
 import android.app.Activity
 import android.graphics.Color
-import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.core.graphics.ColorUtils
 import java.io.File
 
 /** Vistas que usa el controlador (se arman bajo demanda porque en MainActivity son lateinit). */
@@ -73,62 +74,339 @@ class PlaylistsController(
     private val markFavButtonLiked: () -> Unit
 ) {
 
+    private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
+
+    private var activeOpenFolderName: String? = null
+    private var folderSelectionMode: Boolean = false
+    private val folderSelectedSongs = mutableSetOf<String>()
+
     fun renderizarListaDeCarpetas() {
         val v = views()
         val t = theme()
-        v.foldersContainer.removeAllViews(); v.foldersContainer.addView(v.btnCrearPlaylist); v.foldersContainer.addView(v.txtFoldersHeader)
+        v.foldersContainer.markSkipMonoTree()
+        v.foldersContainer.removeAllViews()
+        v.foldersContainer.addView(v.btnCrearPlaylist)
+        v.foldersContainer.addView(v.txtFoldersHeader)
+        styleFolderHeaderViews(v, t)
+
         val baseDir = getBaseMusicDirectory()
-        getMapPlaylists().keys.filter { !it.startsWith(".") }.forEach { folderName ->
-            val folderWrapper = FrameLayout(activity).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 10, 0, 10) }; background = getGlassDrawable(t.isDark); outlineProvider = ViewOutlineProvider.BACKGROUND; clipToOutline = true; tag = folderName }
-            val waveView = WaveFillView(activity).apply { themeColor = t.accent; layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT) }
-            val folderRow = LinearLayout(activity).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT); orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(25, 25, 30, 25); setOnClickListener { abrirCarpetaPlaylist(folderName) } }
+        val map = getMapPlaylists()
+        map.keys.filter { !it.startsWith(".") }.forEach { folderName ->
+            val songCount = map[folderName]?.size ?: 0
+            val folderWrapper = FrameLayout(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(4), 0, dp(6)) }
+                applyFrostedGlassSurface(this, t, ::dp, cornerDp = 24f)
+                outlineProvider = ViewOutlineProvider.BACKGROUND
+                clipToOutline = true
+                tag = folderName
+                markSkipMonoTree()
+                attachElasticPressFeedback(0.98f)
+            }
+            val folderRow = LinearLayout(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setOnClickListener { abrirCarpetaPlaylist(folderName) }
+            }
+            val coverSize = dp(60)
             val imgPlaylistCover = ImageView(activity).apply {
-                layoutParams = LinearLayout.LayoutParams(130, 130).apply { setMargins(0, 0, 28, 0) }
+                layoutParams = LinearLayout.LayoutParams(coverSize, coverSize).apply {
+                    marginEnd = dp(14)
+                }
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
-                outlineProvider = SharedOutlines.round20
-                setBackgroundColor(Color.parseColor(if (t.isDark) "#2A2A2A" else "#E0E0E0"))
+                outlineProvider = SharedOutlines.rounded(dp(16).toFloat())
+                setBackgroundColor(m3ChipBg(t, active = false))
             }
-            coverArtManager().bindPlaylistCover(File(baseDir, folderName), imgPlaylistCover, 130)
-            val txtFolder = TextView(activity).apply { text = folderName; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; applyContrastingText(t.isDark); layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
-            val btnEdit = ImageButton(activity).apply { setImageResource(android.R.drawable.ic_menu_edit); background = null; setColorFilter(if (t.isDark) Color.WHITE else Color.BLACK); setPadding(10, 10, 10, 10); setOnClickListener { mostrarDialogoEditar(folderName) } }
+            coverArtManager().bindPlaylistCover(File(baseDir, folderName), imgPlaylistCover, coverSize)
+
+            val textCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            val txtFolder = TextView(activity).apply {
+                text = folderName
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = -0.01f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(neutralPrimaryInk(t))
+            }
+            val countPillFill = m3ChipBg(t, active = false)
+            val txtCountPill = TextView(activity).apply {
+                text = if (songCount == 1) "1 pista" else "$songCount pistas"
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                fontFeatureSettings = "tnum"
+                setTextColor(neutralPrimaryInk(t))
+                setPadding(dp(9), dp(3), dp(9), dp(3))
+                applyFrostedGlassSurface(
+                    view = this,
+                    t = t,
+                    dp = ::dp,
+                    cornerDp = 10f,
+                    fillColor = countPillFill
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            textCol.addView(txtFolder)
+            textCol.addView(txtCountPill)
+
+            val btnEdit = ImageButton(activity).apply {
+                contentDescription = "Editar carpeta"
+                setImageResource(R.drawable.ic_m3_edit)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                applyFrostedGlassSurface(
+                    view = this,
+                    t = t,
+                    dp = ::dp,
+                    cornerDp = 14f,
+                    fillColor = m3ChipBg(t, active = false)
+                )
+                setColorFilter(neutralPrimaryInk(t))
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+                attachElasticPressFeedback(0.90f)
+                setOnClickListener { mostrarDialogoEditar(folderName) }
+            }
             folderRow.addView(imgPlaylistCover)
-            folderRow.addView(txtFolder)
+            folderRow.addView(textCol)
             folderRow.addView(btnEdit)
-            folderWrapper.addView(waveView); folderWrapper.addView(folderRow); v.foldersContainer.addView(folderWrapper)
+            folderWrapper.addView(folderRow)
+            v.foldersContainer.addView(folderWrapper)
+        }
+    }
+
+    private fun styleFolderHeaderViews(v: PlaylistsViews, t: ThemeColors) {
+        val ink = neutralPrimaryInk(t)
+        (v.btnCrearPlaylist as? TextView)?.apply {
+            applyFrostedGlassSurface(
+                view = this,
+                t = t,
+                dp = ::dp,
+                cornerDp = 24f,
+                fillColor = m3SurfaceContainer(t)
+            )
+            setTextColor(ink)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            compoundDrawablesRelative.firstOrNull()?.setTint(ink)
+        }
+        (v.txtFoldersHeader as? TextView)?.apply {
+            setTextColor(ink)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+    }
+
+    fun applyTheme(t: ThemeColors) {
+        val v = views()
+        val ink = neutralPrimaryInk(t)
+        styleFolderHeaderViews(v, t)
+
+        // Actualizar tarjetas de carpetas en sitio sin recrearlas
+        for (i in 0 until v.foldersContainer.childCount) {
+            val wrapper = v.foldersContainer.getChildAt(i) as? FrameLayout ?: continue
+            if (wrapper.tag == null) continue
+            applyFrostedGlassSurface(wrapper, t, ::dp, cornerDp = 24f)
+            val row = wrapper.getChildAt(0) as? LinearLayout ?: continue
+            val textCol = row.getChildAt(1) as? LinearLayout
+            (textCol?.getChildAt(0) as? TextView)?.apply {
+                setTextColor(ink)
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+            val countPillFill = m3ChipBg(t, active = false)
+            (textCol?.getChildAt(1) as? TextView)?.apply {
+                applyFrostedGlassSurface(
+                    view = this,
+                    t = t,
+                    dp = ::dp,
+                    cornerDp = 10f,
+                    fillColor = countPillFill
+                )
+                setTextColor(ink)
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+            (row.getChildAt(2) as? ImageButton)?.apply {
+                applyFrostedGlassSurface(
+                    view = this,
+                    t = t,
+                    dp = ::dp,
+                    cornerDp = 14f,
+                    fillColor = m3ChipBg(t, active = false)
+                )
+                setColorFilter(ink)
+            }
+        }
+
+        // Actualizar cabecera y barra de selección de carpeta abierta
+        v.txtFolderTitle.setTextColor(ink)
+        v.txtFolderTitle.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        (v.btnBackFolder as? TextView)?.apply {
+            applyFrostedGlassSurface(
+                view = this,
+                t = t,
+                dp = ::dp,
+                cornerDp = 20f,
+                fillColor = m3SurfaceContainer(t)
+            )
+            setTextColor(ink)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            compoundDrawablesRelative.firstOrNull()?.setTint(ink)
+        }
+        v.btnSelectMode.apply {
+            applyFrostedGlassSurface(
+                view = this,
+                t = t,
+                dp = ::dp,
+                cornerDp = 20f,
+                fillColor = if (folderSelectionMode) neutralInvertedBg(t) else m3SurfaceContainer(t)
+            )
+            setTextColor(if (folderSelectionMode) neutralInvertedInk(t) else ink)
+            setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        listOf(v.btnSelectAll, v.btnAddSelectedToPlaylist, v.btnRenameSelected).forEach { chip ->
+            (chip as? TextView)?.apply {
+                applyFrostedGlassSurface(
+                    view = this,
+                    t = t,
+                    dp = ::dp,
+                    cornerDp = 18f,
+                    fillColor = m3SurfaceContainer(t)
+                )
+                setTextColor(ink)
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+        }
+        (v.btnDeleteSelected as? ImageButton)?.apply {
+            applyFrostedGlassSurface(
+                view = this,
+                t = t,
+                dp = ::dp,
+                cornerDp = 18f,
+                fillColor = m3SurfaceContainer(t)
+            )
+            setColorFilter(ink)
+        }
+
+        refreshSongRowsTheme(t)
+    }
+
+    fun refreshSongRowsTheme(t: ThemeColors = theme()) {
+        val v = views()
+        val ink = neutralPrimaryInk(t)
+        val count = v.songsListVerticalContainer.childCount
+        val currentPlaying = getPlaylistActual().getOrNull(getCurrentIndex())
+        for (i in 0 until count) {
+            val row = v.songsListVerticalContainer.getChildAt(i) as? LinearLayout ?: continue
+            val songPath = row.tag as? String ?: continue
+            val isPlaying = currentPlaying != null && songPath == currentPlaying
+            applyM3SegmentedBackground(row, i, count, t, ::dp, isActive = isPlaying, outerDp = 22, innerDp = 8)
+
+            val textCol = row.getChildAt(1) as? LinearLayout
+            val titleTv = (textCol?.getChildAt(0) as? TextView) ?: (row.getChildAt(1) as? TextView)
+            titleTv?.apply {
+                setTextColor(ink)
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                typeface = if (isPlaying) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            val subBadge = textCol?.getChildAt(1) as? TextView
+            subBadge?.apply {
+                visibility = if (isPlaying) View.VISIBLE else View.GONE
+                setTextColor(neutralInvertedInk(t))
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                val badgeBg = (background as? GradientDrawable) ?: GradientDrawable().also { background = it }
+                badgeBg.cornerRadius = dp(8).toFloat()
+                badgeBg.setColor(neutralInvertedBg(t))
+            }
+
+            val trailingBtn = row.getChildAt(2) as? ImageButton
+            trailingBtn?.apply {
+                applyFrostedGlassSurface(
+                    view = this,
+                    t = t,
+                    dp = ::dp,
+                    cornerDp = 17f,
+                    fillColor = m3ChipBg(t, active = isPlaying)
+                )
+                setColorFilter(if (isPlaying) neutralInvertedInk(t) else ink)
+            }
+
+            val dot = row.getChildAt(3)
+            if (dot != null && folderSelectionMode) {
+                val isSelected = folderSelectedSongs.contains(songPath)
+                (dot.background as? GradientDrawable)?.apply {
+                    setColor(if (isSelected) neutralInvertedBg(t) else Color.TRANSPARENT)
+                    setStroke(dp(2), if (isSelected) neutralInvertedBg(t) else ColorUtils.setAlphaComponent(ink, 120))
+                }
+                dot.invalidate()
+            }
         }
     }
 
     fun mostrarDialogoCrear() {
-        val input = EditText(activity).apply { hint = "Nombre" }
-        AlertDialog.Builder(activity)
-            .setTitle("Nueva Carpeta")
-            .setView(LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(50, 40, 50, 40); addView(input) })
-            .setPositiveButton("Crear") { _, _ ->
+        val t = theme()
+        val input = EditText(activity).apply {
+            hint = "Nombre de la carpeta"
+            styleM3DialogEditText(this, t, ::dp)
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(input)
+        }
+        showM3ExpressiveDialog(
+            activity = activity,
+            t = t,
+            dp = ::dp,
+            title = "Nueva Carpeta",
+            contentView = box,
+            positiveText = "Crear",
+            onPositive = { dlg ->
                 val nuevo = input.text.toString().trim()
                 if (nuevo.isNotEmpty()) {
                     File(activity.getExternalFilesDir(null), "Base-Musica/$nuevo").mkdirs()
                     loadLocalMusic()
                     Toast.makeText(activity, "Carpeta '$nuevo' creada", Toast.LENGTH_SHORT).show()
                 }
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+                dlg.dismiss()
+            },
+            negativeText = "Cancelar"
+        )
     }
 
     fun mostrarDialogoEditar(folderName: String) {
-        val input = EditText(activity).apply { setText(folderName) }
+        val t = theme()
+        val input = EditText(activity).apply {
+            setText(folderName)
+            setSelection(text.length)
+            styleM3DialogEditText(this, t, ::dp)
+        }
         val folderDir = File(getBaseMusicDirectory(), folderName)
         val customCoverFile = File(folderDir, ".playlist_cover.jpg")
         var editDialog: AlertDialog? = null
 
-        val btnCambiarPortada = Button(activity).apply {
-            text = "Cambiar portada"
-            isAllCaps = false
+        val btnCambiarPortada = createM3DialogActionButton(
+            activity,
+            "Cambiar portada de carpeta",
+            t,
+            ::dp,
+            isPrimary = false
+        ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 24, 0, 0) }
+            ).apply { setMargins(0, dp(12), 0, 0) }
             setOnClickListener {
                 editDialog?.dismiss()
                 coverArtManager().pendingEditRequest = CoverArtManager.EditRequest(
@@ -147,17 +425,20 @@ class PlaylistsController(
 
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 40, 50, 20)
             addView(input)
             addView(btnCambiarPortada)
             if (customCoverFile.exists()) {
-                val btnRestaurarPortada = Button(activity).apply {
-                    text = "Usar portada de la 1ª canción"
-                    isAllCaps = false
+                val btnRestaurarPortada = createM3DialogActionButton(
+                    activity,
+                    "Usar portada de la 1ª canción",
+                    t,
+                    ::dp,
+                    isPrimary = false
+                ).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { setMargins(0, 12, 0, 0) }
+                    ).apply { setMargins(0, dp(8), 0, 0) }
                     setOnClickListener {
                         coverArtManager().resetCustomCover(CoverArtManager.TargetType.PLAYLIST, folderDir.absolutePath)
                         editDialog?.dismiss()
@@ -170,10 +451,14 @@ class PlaylistsController(
             }
         }
 
-        editDialog = AlertDialog.Builder(activity)
-            .setTitle("Editar: $folderName")
-            .setView(container)
-            .setPositiveButton("Renombrar") { _, _ ->
+        editDialog = showM3ExpressiveDialog(
+            activity = activity,
+            t = t,
+            dp = ::dp,
+            title = "Editar: $folderName",
+            contentView = container,
+            positiveText = "Renombrar",
+            onPositive = { dlg ->
                 val nuevo = input.text.toString().trim()
                 if (nuevo.isNotEmpty() && nuevo != folderName) {
                     val old = File(getBaseMusicDirectory(), folderName)
@@ -186,24 +471,28 @@ class PlaylistsController(
                         }
                     }
                 }
-            }
-            .setNegativeButton("Borrar") { _, _ ->
+                dlg.dismiss()
+            },
+            negativeText = "Borrar",
+            onNegative = { dlg ->
                 val f = File(getBaseMusicDirectory(), folderName)
                 if (f.exists()) {
                     f.listFiles()?.forEach { audioFile ->
                         if (audioFile.isFile) {
                             File(activity.getExternalFilesDir(null), "Base-Videos/${audioFile.nameWithoutExtension}.mp4").delete()
                             File(activity.getExternalFilesDir(null), "Base-Videos/${audioFile.nameWithoutExtension}.vcolors").delete()
+                            LrcManager.deleteSidecarLrc(audioFile)
                         }
                     }
                     f.deleteRecursively()
                     loadLocalMusic()
                     onFolderDeleted(folderName)
                 }
-            }
-            .setNeutralButton("Cancelar", null)
-            .create()
-        editDialog?.show()
+                dlg.dismiss()
+            },
+            neutralText = "Cancelar",
+            destructiveNegative = true
+        )
     }
 
     fun deleteAssociatedVideosForSong(audioFile: File): Int {
@@ -234,104 +523,21 @@ class PlaylistsController(
     fun abrirCarpetaPlaylist(folderName: String) {
         val v = views()
         val lista = getMapPlaylists()[folderName] ?: return
+        activeOpenFolderName = folderName
+        folderSelectionMode = false
+        folderSelectedSongs.clear()
+
         v.txtFolderTitle.text = folderName
+        v.songsListVerticalContainer.markSkipMonoTree()
         v.songsListVerticalContainer.removeAllViews()
         v.btnSelectMode.visibility = if (lista.isEmpty()) View.GONE else View.VISIBLE
 
-        var isSelectionMode = false
-        val selectedSongs = mutableSetOf<String>()
-
-        fun updateSelectionUI() {
+        fun renameSingleSong(songPath: String) {
             val t = theme()
-            v.btnSelectMode.text = if (isSelectionMode) "CANCELAR" else "SELECCIONAR"
-            v.selectionActionsScroll.visibility = if (isSelectionMode && lista.isNotEmpty()) View.VISIBLE else View.GONE
-
-            val allSelected = lista.isNotEmpty() && selectedSongs.size == lista.size
-            v.btnSelectAll.text = if (allSelected) "Quitar sel." else "Sel. todo"
-            v.btnAddSelectedToPlaylist.visibility = if (isSelectionMode && selectedSongs.isNotEmpty()) View.VISIBLE else View.GONE
-            v.btnRenameSelected.visibility = if (isSelectionMode && selectedSongs.size == 1) View.VISIBLE else View.GONE
-            v.btnDeleteSelected.visibility = if (isSelectionMode && selectedSongs.isNotEmpty()) View.VISIBLE else View.GONE
-
-            for (i in 0 until v.songsListVerticalContainer.childCount) {
-                val row = v.songsListVerticalContainer.getChildAt(i) as? LinearLayout ?: continue
-                val songPath = row.tag as? String ?: continue
-                val dot = row.getChildAt(2) as? View ?: continue
-                if (isSelectionMode) {
-                    dot.visibility = View.VISIBLE
-                    (dot.background as GradientDrawable).setColor(if (selectedSongs.contains(songPath)) t.accent else Color.TRANSPARENT)
-                } else {
-                    dot.visibility = View.GONE
-                }
-            }
-        }
-
-        v.btnSelectMode.setOnClickListener {
-            isSelectionMode = !isSelectionMode
-            if (!isSelectionMode) selectedSongs.clear()
-            updateSelectionUI()
-        }
-
-        // 1) Seleccionar todo / Deseleccionar todo
-        v.btnSelectAll.setOnClickListener {
-            if (selectedSongs.size == lista.size) {
-                selectedSongs.clear()
-            } else {
-                selectedSongs.clear()
-                selectedSongs.addAll(lista)
-            }
-            updateSelectionUI()
-        }
-
-        // 2) Agregar seleccionadas a otra playlist
-        v.btnAddSelectedToPlaylist.setOnClickListener {
-            if (selectedSongs.isEmpty()) return@setOnClickListener
-            val targetPlaylists = getPlaylistNames()
-                .filter { !it.startsWith(".") && !it.equals(folderName, ignoreCase = true) }
-                .toMutableList()
-            if (targetPlaylists.isEmpty()) {
-                listOf("Mi favs", "Para Entrenar", "Música Relax").forEach { defName ->
-                    if (!defName.equals(folderName, ignoreCase = true)) targetPlaylists.add(defName)
-                }
-            }
-
-            AlertDialog.Builder(activity)
-                .setTitle("Agregar ${selectedSongs.size} canción(es) a...")
-                .setItems(targetPlaylists.toTypedArray()) { _, which ->
-                    val destPlaylist = targetPlaylists[which]
-                    val songsToCopy = selectedSongs.toList()
-                    var copiedCount = 0
-
-                    songsToCopy.forEach { songPath ->
-                        addSongToPlaylist(songPath, destPlaylist) { success ->
-                            if (success) {
-                                copiedCount++
-                                if (destPlaylist.contains("fav", ignoreCase = true) || destPlaylist.contains("gustas", ignoreCase = true)) {
-                                    if (!isSongLiked(songPath)) {
-                                        toggleLike(songPath)
-                                    }
-                                }
-                            }
-                            if (copiedCount == songsToCopy.size) {
-                                Toast.makeText(activity, "Se agregaron $copiedCount canción(es) a '$destPlaylist'", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-
-                    isSelectionMode = false
-                    selectedSongs.clear()
-                    updateSelectionUI()
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
-        }
-
-        // 3) Editar el nombre si hay exactamente 1 canción seleccionada
-        v.btnRenameSelected.setOnClickListener {
-            val songPath = selectedSongs.singleOrNull() ?: return@setOnClickListener
             val oldFile = File(songPath)
             if (!oldFile.exists()) {
                 Toast.makeText(activity, "No se encontró el archivo original", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
+                return
             }
 
             val currentDisplayName = oldFile.nameWithoutExtension.replace("_", " ")
@@ -339,37 +545,42 @@ class PlaylistsController(
                 setText(currentDisplayName)
                 setSelection(text.length)
                 hint = "Nuevo nombre de la canción"
+                styleM3DialogEditText(this, t, ::dp)
             }
             val dialogContainer = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(50, 30, 50, 20)
                 addView(inputName)
             }
 
-            AlertDialog.Builder(activity)
-                .setTitle("Editar nombre de canción")
-                .setView(dialogContainer)
-                .setPositiveButton("Guardar") { _, _ ->
+            showM3ExpressiveDialog(
+                activity = activity,
+                t = t,
+                dp = ::dp,
+                title = "Editar nombre de canción",
+                contentView = dialogContainer,
+                positiveText = "Guardar",
+                onPositive = { dlg ->
                     val cleanName = inputName.text.toString()
                         .replace(Regex("[\\/:*?\"<>|]"), "")
                         .trim()
 
                     if (cleanName.isEmpty()) {
                         Toast.makeText(activity, "El nombre no puede estar vacío", Toast.LENGTH_SHORT).show()
-                        return@setPositiveButton
+                        return@showM3ExpressiveDialog
                     }
 
                     val newFile = File(oldFile.parentFile, "$cleanName.${oldFile.extension}")
                     if (newFile.absolutePath == oldFile.absolutePath) {
-                        isSelectionMode = false
-                        selectedSongs.clear()
-                        updateSelectionUI()
-                        return@setPositiveButton
+                        folderSelectionMode = false
+                        folderSelectedSongs.clear()
+                        dlg.dismiss()
+                        abrirCarpetaPlaylist(folderName)
+                        return@showM3ExpressiveDialog
                     }
 
                     if (newFile.exists()) {
                         Toast.makeText(activity, "Ya existe una canción con ese nombre", Toast.LENGTH_SHORT).show()
-                        return@setPositiveButton
+                        return@showM3ExpressiveDialog
                     }
 
                     val oldBaseName = oldFile.nameWithoutExtension
@@ -379,15 +590,14 @@ class PlaylistsController(
                             newFile.absolutePath,
                             oldBaseName.replace("_", " ").trim()
                         )
-                        // Renombrar carátula externa si existe
                         oldFile.parentFile?.listFiles()?.forEach { f ->
                             if (f.isFile && f.nameWithoutExtension.equals(oldBaseName, ignoreCase = true) &&
-                                (f.extension.equals("jpg", true) || f.extension.equals("png", true))
+                                f.extension.lowercase() in CoverArtManager.SIDECAR_EXTENSIONS
                             ) {
-                                f.renameTo(File(f.parentFile, "$cleanName.${f.extension}"))
+                                f.renameTo(File(f.parentFile, "$cleanName.${f.extension.lowercase()}"))
                             }
                         }
-                        // Renombrar videoclip asociado en Base-Videos si existe
+                        LrcManager.renameSidecarLrc(oldFile, cleanName)
                         val videosDir = File(activity.getExternalFilesDir(null), "Base-Videos")
                         if (videosDir.exists()) {
                             videosDir.listFiles()?.forEach { vf ->
@@ -397,7 +607,6 @@ class PlaylistsController(
                             }
                         }
 
-                        // Actualizar cola en memoria si la canción estaba cargada
                         val queue = getPlaylistActual()
                         val qIdx = queue.indexOf(songPath)
                         if (qIdx >= 0) {
@@ -413,139 +622,308 @@ class PlaylistsController(
                         reloadMapPlaylists()
                         refreshHomeSections()
                         Toast.makeText(activity, "Canción renombrada", Toast.LENGTH_SHORT).show()
+                        dlg.dismiss()
                         abrirCarpetaPlaylist(folderName)
                     } else {
                         Toast.makeText(activity, "No se pudo renombrar el archivo", Toast.LENGTH_SHORT).show()
                     }
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
+                },
+                negativeText = "Cancelar"
+            )
         }
 
-        // 4) Borrar: 2 opciones (Solo video vs Canción y video) + Confirmación
-        v.btnDeleteSelected.setOnClickListener {
-            if (selectedSongs.isEmpty()) return@setOnClickListener
-            val count = selectedSongs.size
-            val opciones = arrayOf(
+        fun updateSelectionUI() {
+            val t = theme()
+            v.btnSelectMode.text = if (folderSelectionMode) "CANCELAR" else "SELECCIONAR"
+            v.selectionActionsScroll.visibility = if (folderSelectionMode && lista.isNotEmpty()) View.VISIBLE else View.GONE
+
+            val allSelected = lista.isNotEmpty() && folderSelectedSongs.size == lista.size
+            v.btnSelectAll.text = if (allSelected) "Quitar sel." else "Sel. todo"
+            v.btnAddSelectedToPlaylist.visibility = if (folderSelectionMode && folderSelectedSongs.isNotEmpty()) View.VISIBLE else View.GONE
+            v.btnRenameSelected.visibility = if (folderSelectionMode && folderSelectedSongs.size == 1) View.VISIBLE else View.GONE
+            v.btnDeleteSelected.visibility = if (folderSelectionMode && folderSelectedSongs.isNotEmpty()) View.VISIBLE else View.GONE
+
+            for (i in 0 until v.songsListVerticalContainer.childCount) {
+                val row = v.songsListVerticalContainer.getChildAt(i) as? LinearLayout ?: continue
+                val songPath = row.tag as? String ?: continue
+                val optionsChip = row.getChildAt(2)
+                val dot = row.getChildAt(3)
+                if (folderSelectionMode) {
+                    optionsChip?.visibility = View.GONE
+                    dot?.visibility = View.VISIBLE
+                } else {
+                    optionsChip?.visibility = View.VISIBLE
+                    dot?.visibility = View.GONE
+                }
+            }
+            applyTheme(t)
+        }
+
+        fun deleteSongsFlow(targetSongs: Set<String>) {
+            val t = theme()
+            val count = targetSongs.size
+            val opciones = listOf(
                 "Borrar solo video(s)",
                 "Borrar canción(es) y video(s)"
             )
+            showM3ExpressiveItemsDialog(
+                activity = activity,
+                t = t,
+                dp = ::dp,
+                title = "Opciones de borrado ($count seleccionada(s))",
+                items = opciones
+            ) { which ->
+                val soloVideo = (which == 0)
+                val tituloConfirm = if (soloVideo) "Confirmar borrado de video" else "Confirmar borrado de canción"
+                val mensajeConfirm = if (soloVideo) {
+                    "¿Seguro que deseas eliminar únicamente los videoclips asociados a las $count canción(es) seleccionada(s)? El audio se conservará."
+                } else {
+                    "¿Seguro que deseas eliminar permanentemente las $count canción(es) seleccionada(s) y sus videoclips asociados?"
+                }
 
-            AlertDialog.Builder(activity)
-                .setTitle("Opciones de borrado ($count seleccionada(s))")
-                .setItems(opciones) { _, which ->
-                    val soloVideo = (which == 0)
-                    val tituloConfirm = if (soloVideo) "Confirmar borrado de video" else "Confirmar borrado de canción"
-                    val mensajeConfirm = if (soloVideo) {
-                        "¿Seguro que deseas eliminar únicamente los videoclips asociados a las $count canción(es) seleccionada(s)? El audio se conservará."
-                    } else {
-                        "¿Seguro que deseas eliminar permanentemente las $count canción(es) seleccionada(s) y sus videoclips asociados?"
-                    }
-
-                    AlertDialog.Builder(activity)
-                        .setTitle(tituloConfirm)
-                        .setMessage(mensajeConfirm)
-                        .setPositiveButton("Confirmar") { _, _ ->
-                            val toProcess = selectedSongs.toSet()
-
-                            if (soloVideo) {
-                                var videosEliminados = 0
-                                for (song in toProcess) {
-                                    videosEliminados += deleteAssociatedVideosForSong(File(song))
-                                }
-                                if (isTvMode()) {
-                                    reloadTvVideo()
-                                }
-                                Toast.makeText(
-                                    activity,
-                                    if (videosEliminados > 0) "Se eliminaron $videosEliminados videoclip(s)" else "No había videoclips asociados para borrar",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                isSelectionMode = false
-                                selectedSongs.clear()
-                                updateSelectionUI()
-                            } else {
-                                for (song in toProcess) {
-                                    val audioFile = File(song)
-                                    val baseName = audioFile.nameWithoutExtension
-                                    deleteAssociatedVideosForSong(audioFile)
-                                    audioFile.parentFile?.listFiles()?.forEach { f ->
-                                        if (f.isFile && f.nameWithoutExtension.equals(baseName, ignoreCase = true) &&
-                                            (f.extension.equals("jpg", true) || f.extension.equals("png", true))
-                                        ) {
-                                            f.delete()
-                                        }
+                showM3ExpressiveDialog(
+                    activity = activity,
+                    t = theme(),
+                    dp = ::dp,
+                    title = tituloConfirm,
+                    message = mensajeConfirm,
+                    positiveText = "Confirmar",
+                    onPositive = { dlg ->
+                        if (soloVideo) {
+                            var videosEliminados = 0
+                            for (song in targetSongs) {
+                                videosEliminados += deleteAssociatedVideosForSong(File(song))
+                            }
+                            if (isTvMode()) reloadTvVideo()
+                            Toast.makeText(
+                                activity,
+                                if (videosEliminados > 0) "Se eliminaron $videosEliminados videoclip(s)" else "No había videoclips asociados para borrar",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            folderSelectionMode = false
+                            folderSelectedSongs.clear()
+                            updateSelectionUI()
+                        } else {
+                            for (song in targetSongs) {
+                                val audioFile = File(song)
+                                val baseName = audioFile.nameWithoutExtension
+                                deleteAssociatedVideosForSong(audioFile)
+                                audioFile.parentFile?.listFiles()?.forEach { f ->
+                                    if (f.isFile && f.nameWithoutExtension.equals(baseName, ignoreCase = true) &&
+                                        f.extension.lowercase() in CoverArtManager.SIDECAR_EXTENSIONS
+                                    ) {
+                                        f.delete()
                                     }
-                                    audioFile.delete()
                                 }
+                                LrcManager.deleteSidecarLrc(audioFile)
+                                audioFile.delete()
+                            }
 
-                                onSongsDeleted(toProcess)
-                                val queue = getPlaylistActual()
-                                queue.removeAll(toProcess)
-                                updateQueue(queue)
+                            onSongsDeleted(targetSongs)
+                            val queue = getPlaylistActual()
+                            queue.removeAll(targetSongs)
+                            updateQueue(queue)
 
-                                loadLocalMusic()
-                                reloadMapPlaylists()
-                                refreshHomeSections()
-                                Toast.makeText(activity, "Canción(es) y videoclip(s) eliminados", Toast.LENGTH_SHORT).show()
+                            loadLocalMusic()
+                            reloadMapPlaylists()
+                            refreshHomeSections()
+                            Toast.makeText(activity, "Canción(es) y videoclip(s) eliminados", Toast.LENGTH_SHORT).show()
 
-                                val restantes = getMapPlaylists()[folderName].orEmpty()
-                                if (restantes.isEmpty()) {
-                                    isSelectionMode = false
-                                    selectedSongs.clear()
-                                    v.btnBackFolder.performClick()
-                                } else {
-                                    abrirCarpetaPlaylist(folderName)
+                            val restantes = getMapPlaylists()[folderName].orEmpty()
+                            if (restantes.isEmpty()) {
+                                folderSelectionMode = false
+                                folderSelectedSongs.clear()
+                                v.btnBackFolder.performClick()
+                            } else {
+                                abrirCarpetaPlaylist(folderName)
+                            }
+                        }
+                        dlg.dismiss()
+                    },
+                    negativeText = "Cancelar"
+                )
+            }
+        }
+
+        v.btnSelectMode.setOnClickListener {
+            folderSelectionMode = !folderSelectionMode
+            if (!folderSelectionMode) folderSelectedSongs.clear()
+            updateSelectionUI()
+        }
+
+        v.btnSelectAll.setOnClickListener {
+            if (folderSelectedSongs.size == lista.size) {
+                folderSelectedSongs.clear()
+            } else {
+                folderSelectedSongs.clear()
+                folderSelectedSongs.addAll(lista)
+            }
+            updateSelectionUI()
+        }
+
+        v.btnAddSelectedToPlaylist.setOnClickListener {
+            if (folderSelectedSongs.isEmpty()) return@setOnClickListener
+            val targetPlaylists = getPlaylistNames()
+                .filter { !it.startsWith(".") && !it.equals(folderName, ignoreCase = true) }
+                .toMutableList()
+            if (targetPlaylists.isEmpty()) {
+                listOf("Mi favs", "Para Entrenar", "Música Relax").forEach { defName ->
+                    if (!defName.equals(folderName, ignoreCase = true)) targetPlaylists.add(defName)
+                }
+            }
+
+            showM3ExpressiveItemsDialog(
+                activity = activity,
+                t = theme(),
+                dp = ::dp,
+                title = "Agregar ${folderSelectedSongs.size} canción(es) a...",
+                items = targetPlaylists
+            ) { which ->
+                val destPlaylist = targetPlaylists[which]
+                val songsToCopy = folderSelectedSongs.toList()
+                var copiedCount = 0
+
+                songsToCopy.forEach { songPath ->
+                    addSongToPlaylist(songPath, destPlaylist) { success ->
+                        if (success) {
+                            copiedCount++
+                            if (destPlaylist.contains("fav", ignoreCase = true) || destPlaylist.contains("gustas", ignoreCase = true)) {
+                                if (!isSongLiked(songPath)) {
+                                    toggleLike(songPath)
                                 }
                             }
                         }
-                        .setNegativeButton("Cancelar", null)
-                        .show()
+                        if (copiedCount == songsToCopy.size) {
+                            Toast.makeText(activity, "Se agregaron $copiedCount canción(es) a '$destPlaylist'", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
-                .setNegativeButton("Cancelar", null)
-                .show()
+
+                folderSelectionMode = false
+                folderSelectedSongs.clear()
+                updateSelectionUI()
+            }
+        }
+
+        v.btnRenameSelected.setOnClickListener {
+            val songPath = folderSelectedSongs.singleOrNull() ?: return@setOnClickListener
+            renameSingleSong(songPath)
+        }
+
+        v.btnDeleteSelected.setOnClickListener {
+            if (folderSelectedSongs.isEmpty()) return@setOnClickListener
+            deleteSongsFlow(folderSelectedSongs.toSet())
         }
 
         val t0 = theme()
+        val coverSize = dp(52)
         lista.forEachIndexed { idx, songPath ->
             val songRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(25, 25, 25, 25)
-                background = getGlassDrawable(t0.isDark)
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 8, 0, 8) }
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(3)) }
                 tag = songPath
+                markSkipMonoTree()
+                attachElasticPressFeedback(0.98f)
             }
             val imgCover = ImageView(activity).apply {
-                layoutParams = LinearLayout.LayoutParams(130, 130).apply { setMargins(0, 0, 30, 0) }
+                layoutParams = LinearLayout.LayoutParams(coverSize, coverSize).apply { marginEnd = dp(12) }
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
-                outlineProvider = SharedOutlines.round20
-                setBackgroundColor(Color.parseColor(if (t0.isDark) "#2A2A2A" else "#E0E0E0"))
+                outlineProvider = SharedOutlines.rounded(dp(14).toFloat())
+                setBackgroundColor(m3ChipBg(t0, active = false))
             }
             loadCoverListAsync(songPath, imgCover)
+
+            val textCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
             val txtName = TextView(activity).apply {
                 text = songPath.substringAfterLast("/").substringBeforeLast(".").replace("_", " ")
-                textSize = 15f
-                applyContrastingText(t0.isDark)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                textSize = 14.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(neutralPrimaryInk(t0))
             }
+            val txtPlayingBadge = TextView(activity).apply {
+                text = "REPRODUCIENDO"
+                textSize = 9.5f
+                letterSpacing = 0.08f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                setTextColor(neutralInvertedInk(t0))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(neutralInvertedBg(t0))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(3) }
+                visibility = View.GONE
+            }
+            textCol.addView(txtName)
+            textCol.addView(txtPlayingBadge)
+
+            val btnRowMenu = ImageButton(activity).apply {
+                contentDescription = "Opciones de pista"
+                setImageResource(R.drawable.ic_m3_more)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                background = FrostedGlassDrawable().apply { cornerRadius = dp(17).toFloat() }
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                attachElasticPressFeedback(0.90f)
+                setOnClickListener {
+                    val rowTitle = txtName.text.toString()
+                    showM3ExpressiveItemsDialog(
+                        activity = activity,
+                        t = theme(),
+                        dp = ::dp,
+                        title = rowTitle,
+                        items = listOf("Reproducir", "Agregar a playlist", "Renombrar canción", "Borrar...")
+                    ) { choice ->
+                        when (choice) {
+                            0 -> playLocalTrackWithQueue(folderName, lista, idx)
+                            1 -> showAddToPlaylistDialog(songPath)
+                            2 -> renameSingleSong(songPath)
+                            3 -> deleteSongsFlow(setOf(songPath))
+                        }
+                    }
+                }
+            }
+
             val dotSelection = View(activity).apply {
-                layoutParams = LinearLayout.LayoutParams(40, 40).apply { setMargins(20, 0, 10, 0) }
-                background = GradientDrawable().apply { cornerRadius = 20f; setColor(Color.TRANSPARENT); setStroke(4, t0.accentDark) }
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(6) }
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(11).toFloat()
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(2), ColorUtils.setAlphaComponent(neutralPrimaryInk(t0), 120))
+                }
                 visibility = View.GONE
             }
 
             songRow.setOnClickListener {
-                if (isSelectionMode) {
-                    if (selectedSongs.contains(songPath)) selectedSongs.remove(songPath) else selectedSongs.add(songPath)
+                if (folderSelectionMode) {
+                    if (folderSelectedSongs.contains(songPath)) {
+                        folderSelectedSongs.remove(songPath)
+                    } else {
+                        folderSelectedSongs.add(songPath)
+                    }
                     updateSelectionUI()
                 } else {
                     playLocalTrackWithQueue(folderName, lista, idx)
                 }
             }
             songRow.addView(imgCover)
-            songRow.addView(txtName)
+            songRow.addView(textCol)
+            songRow.addView(btnRowMenu)
             songRow.addView(dotSelection)
             v.songsListVerticalContainer.addView(songRow)
         }
@@ -563,27 +941,29 @@ class PlaylistsController(
             playlistNames.add("Música Relax")
         }
 
-        android.app.AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Agregar canción a...")
-            .setItems(playlistNames.toTypedArray()) { _, which ->
-                val selectedPlaylist = playlistNames[which]
-                addSongToPlaylist(songPath, selectedPlaylist) { success ->
-                    if (success) {
-                        Toast.makeText(activity, "Agregada a $selectedPlaylist", Toast.LENGTH_SHORT).show()
+        showM3ExpressiveItemsDialog(
+            activity = activity,
+            t = theme(),
+            dp = ::dp,
+            title = "Agregar canción a...",
+            items = playlistNames
+        ) { which ->
+            val selectedPlaylist = playlistNames[which]
+            addSongToPlaylist(songPath, selectedPlaylist) { success ->
+                if (success) {
+                    Toast.makeText(activity, "Agregada a $selectedPlaylist", Toast.LENGTH_SHORT).show()
 
-                        if (selectedPlaylist.contains("fav", ignoreCase = true) || selectedPlaylist.contains("gustas", ignoreCase = true)) {
-                            if (!isSongLiked(songPath)) {
-                                toggleLike(songPath)
-                                markFavButtonLiked()
-                            }
+                    if (selectedPlaylist.contains("fav", ignoreCase = true) || selectedPlaylist.contains("gustas", ignoreCase = true)) {
+                        if (!isSongLiked(songPath)) {
+                            toggleLike(songPath)
+                            markFavButtonLiked()
                         }
-                    } else {
-                        Toast.makeText(activity, "Error al agregar archivo", Toast.LENGTH_SHORT).show()
                     }
+                } else {
+                    Toast.makeText(activity, "Error al agregar archivo", Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        }
     }
 
     // ---- Cache en memoria de la biblioteca local ----

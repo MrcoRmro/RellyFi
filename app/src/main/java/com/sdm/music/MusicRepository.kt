@@ -62,6 +62,7 @@ class MusicRepository(context: Context) {
 
         if (dest.exists()) {
             dest.delete()
+            LrcManager.deleteSidecarLrc(dest)
             return false
         }
 
@@ -79,6 +80,8 @@ class MusicRepository(context: Context) {
             if (existingSource.canonicalPath != dest.canonicalPath) {
                 existingSource.copyTo(dest, overwrite = true)
             }
+            CoverArtManager.copySidecarCover(existingSource, dest)
+            LrcManager.copySidecarLrc(existingSource, dest)
             true
         } catch (_: Exception) {
             false

@@ -33,6 +33,7 @@ class PlayerControlsController(
     private val btnPlayPause: () -> ImageButton,
     private val dotLoop: () -> View,
     private val btnFavRadial: () -> RadialLikeButton,
+    private val onLoopChanged: ((Boolean) -> Unit)? = null,
     /** Título actual o null si la vista aún no existe. */
     private val currentTitle: () -> String?,
     // Cola / UI
@@ -184,16 +185,18 @@ class PlayerControlsController(
         isLooping = false
         musicService()?.isLooping = false
         setVideoLooping(false)
-        (dotLoop().background as GradientDrawable).setColor(Color.TRANSPARENT)
+        (dotLoop().background as? GradientDrawable)?.setColor(Color.TRANSPARENT)
         dotLoop().invalidate()
+        onLoopChanged?.invoke(false)
     }
 
     fun toggleLoop() {
         isLooping = !isLooping
         musicService()?.isLooping = isLooping
         setVideoLooping(isLooping)
-        (dotLoop().background as GradientDrawable).setColor(if (isLooping) theme().accent else Color.TRANSPARENT)
+        (dotLoop().background as? GradientDrawable)?.setColor(if (isLooping) neutralInvertedInk(theme()) else Color.TRANSPARENT)
         dotLoop().invalidate()
+        onLoopChanged?.invoke(isLooping)
     }
 
     // ===================== Barra / progreso =====================

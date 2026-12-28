@@ -2,11 +2,31 @@
 .gradle/
 local.properties
 /.idea/
+.idea/
 .DS_Store
 /build/
 /app/build/
+build/
+app/build/
 /captures/
+captures/
 .externalNativeBuild/
 .cxx/
-local.properties
-.idea/
+
+# Signing secrets & keystores (never commit)
+*.jks
+*.keystore
+*.p12
+*.pepk
+signing/
+keystore.properties
+signing.properties
+
+# Build artifacts & cookies / env secrets
+*.apk
+*.aab
+cookies.txt
+*cookies*.txt
+*.cookies
+.env
+.env.*

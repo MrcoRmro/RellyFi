@@ -117,6 +117,13 @@ class SwipePagingScrollView(context: Context) : HorizontalScrollView(context) {
 class VinylDiskView(context: Context) : View(context) {
     var bitmap: Bitmap? = null; set(value) { field = value; invalidate() }
     var isSpinning = false
+    var isDarkTheme = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
     var holeColor: Int = Color.WHITE
     var beatPulse: Float = 0f
     var midPulse: Float = 0f
@@ -233,11 +240,15 @@ class VinylDiskView(context: Context) : View(context) {
 
         val cPrimary = pulseColor
         val cSecondary = secondaryPulseColor
-        val cHighlight = ColorUtils.blendARGB(cPrimary, Color.WHITE, 0.52f)
+        val cHighlight = if (isDarkTheme) {
+            ColorUtils.blendARGB(cPrimary, Color.WHITE, 0.48f)
+        } else {
+            ColorUtils.blendARGB(cPrimary, Color.BLACK, 0.14f)
+        }
         val cBridge = ColorUtils.blendARGB(cSecondary, cHighlight, 0.45f)
 
         // Halo suave pegado al borde del vinilo
-        coreGlowPaint.color = ColorUtils.setAlphaComponent(cHighlight, (75 + 115 * energy).toInt().coerceIn(0, 220))
+        coreGlowPaint.color = ColorUtils.setAlphaComponent(cHighlight, (85 + 115 * energy).toInt().coerceIn(0, 225))
         coreGlowPaint.strokeWidth = 7f + 8f * energy
         canvas.drawCircle(cx, cy, diskRadius + 2f, coreGlowPaint)
 
@@ -328,28 +339,217 @@ class VinylDiskView(context: Context) : View(context) {
 }
 
 class WavySeekBar(context: Context) : View(context) {
-    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 8f; strokeCap = Paint.Cap.ROUND }
-    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 8f }
-    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    fun setColors(track: Int, wave: Int, thumb: Int) { trackPaint.color = track; wavePaint.color = wave; thumbPaint.color = thumb; invalidate() }
-    var progress: Float = 0.0f; var isWaving: Boolean = false; var onProgressChanged: ((Float, Boolean) -> Unit)? = null
-    private var phase = 0f; private var currentAmplitude = 0f; private val maxAmplitude = 8f
-    private val handlerAnim = Handler(Looper.getMainLooper()); private val runnable = object : Runnable { override fun run() { currentAmplitude += ((if (isWaving) maxAmplitude else 0f) - currentAmplitude) * 0.15f; if (currentAmplitude > 0.1f || isWaving) phase += 0.15f; invalidate(); handlerAnim.postDelayed(this, 30) } }
-    init { handlerAnim.post(runnable) }
+    private val density = context.resources.displayMetrics.density
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4.2f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4.2f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val thumbHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val thumbBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+    }
+
+    private val wavePath = Path()
+    private val thumbRect = android.graphics.RectF()
+    private val haloRect = android.graphics.RectF()
+
+    private var waveColor: Int = Color.parseColor("#D50000")
+    private var thumbColor: Int = Color.parseColor("#B71C1C")
+    private var borderColor: Int = Color.WHITE
+
+    fun setColors(track: Int, wave: Int, thumb: Int) {
+        trackPaint.color = ColorUtils.setAlphaComponent(track, 175)
+        waveColor = wave
+        wavePaint.color = wave
+        thumbColor = thumb
+        thumbPaint.color = thumb
+        borderColor = bestOnColor(thumb)
+        thumbBorderPaint.color = ColorUtils.setAlphaComponent(borderColor, 220)
+        invalidate()
+    }
+
+    var progress: Float = 0.0f
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (field != clamped) {
+                field = clamped
+                invalidate()
+            }
+        }
+
+    var isWaving: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                ensureAnimRunning()
+            }
+        }
+
+    var onProgressChanged: ((Float, Boolean) -> Unit)? = null
+
+    private var phase = 0f
+    private var currentAmplitude = 0f
+    private val maxAmplitude = 4.4f * density
+    private var isDragging = false
+    private var dragExpand = 0f
+    private var animRunning = false
+
+    private val handlerAnim = Handler(Looper.getMainLooper())
+    private val runnable = object : Runnable {
+        override fun run() {
+            if (!animRunning) return
+            val targetAmp = if (isWaving) maxAmplitude else 0f
+            currentAmplitude += (targetAmp - currentAmplitude) * 0.18f
+            if (kotlin.math.abs(targetAmp - currentAmplitude) < 0.04f) currentAmplitude = targetAmp
+
+            val targetExpand = if (isDragging) 1f else 0f
+            dragExpand += (targetExpand - dragExpand) * 0.28f
+            if (kotlin.math.abs(targetExpand - dragExpand) < 0.01f) dragExpand = targetExpand
+
+            if (isWaving || currentAmplitude > 0.05f) {
+                phase += 0.16f
+            }
+
+            if (isShown) invalidate()
+
+            val keepGoing = isAttachedToWindow &&
+                (isWaving || currentAmplitude > 0.05f || isDragging || dragExpand > 0.01f)
+            if (keepGoing) {
+                handlerAnim.postDelayed(this, 24L)
+            } else {
+                animRunning = false
+            }
+        }
+    }
+
+    private fun ensureAnimRunning() {
+        if (!animRunning && isAttachedToWindow) {
+            animRunning = true
+            handlerAnim.removeCallbacks(runnable)
+            handlerAnim.post(runnable)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (isWaving || currentAmplitude > 0.05f || isDragging || dragExpand > 0.01f) {
+            ensureAnimRunning()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val w = width.toFloat(); if (w == 0f) return false
-        when (event.action) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> { parent?.requestDisallowInterceptTouchEvent(true); progress = (event.x / w).coerceIn(0f, 1f); onProgressChanged?.invoke(progress, true); invalidate(); return true }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { parent?.requestDisallowInterceptTouchEvent(false); onProgressChanged?.invoke(progress, false); return true }
+        val w = width.toFloat()
+        if (w <= 0f) return false
+        val padX = 11f * density
+        val usableW = (w - padX * 2f).coerceAtLeast(1f)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                isDragging = true
+                ensureAnimRunning()
+                progress = ((event.x - padX) / usableW).coerceIn(0f, 1f)
+                onProgressChanged?.invoke(progress, true)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                progress = ((event.x - padX) / usableW).coerceIn(0f, 1f)
+                onProgressChanged?.invoke(progress, true)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                isDragging = false
+                ensureAnimRunning()
+                onProgressChanged?.invoke(progress, false)
+                invalidate()
+                return true
+            }
         }
         return super.onTouchEvent(event)
     }
+
     override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas); val w = width.toFloat(); val h = height.toFloat(); val centerY = h / 2f; if (w == 0f) return
-        val currentX = w * progress; canvas.drawLine(currentX, centerY, w, centerY, trackPaint); val path = Path(); path.moveTo(0f, centerY); var x = 0f
-        while (x <= currentX) { path.lineTo(x, centerY + sin((x * 0.08f) + phase) * currentAmplitude); x += 4f }; canvas.drawPath(path, wavePaint); canvas.drawCircle(currentX, centerY + sin((currentX * 0.08f) + phase) * currentAmplitude, 14f, thumbPaint)
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val padX = 11f * density
+        val usableW = (w - padX * 2f).coerceAtLeast(1f)
+        val centerY = h / 2f
+        val currentX = padX + usableW * progress.coerceIn(0f, 1f)
+
+        val thumbW = (5.0f + 2.2f * dragExpand) * density
+        val thumbH = (22.0f + 8.0f * dragExpand) * density
+        val thumbHalfW = thumbW / 2f
+        val thumbHalfH = thumbH / 2f
+        val gap = thumbHalfW + 5.2f * density
+
+        val trackStartX = (currentX + gap).coerceAtMost(w - padX)
+        if (trackStartX < w - padX) {
+            canvas.drawLine(trackStartX, centerY, w - padX, centerY, trackPaint)
+        }
+
+        val waveEndX = (currentX - gap).coerceAtLeast(padX)
+        if (waveEndX > padX + 1f) {
+            val freq = 0.048f / density.coerceAtLeast(1f)
+            val taperDist = 12f * density
+            val stepPx = (3.0f * density).coerceAtLeast(3f)
+
+            wavePath.reset()
+            wavePath.moveTo(padX, centerY + sin((padX * freq) + phase) * currentAmplitude)
+            var x = padX + stepPx
+            while (x < waveEndX) {
+                val distToEnd = waveEndX - x
+                val taper = if (distToEnd < taperDist) (distToEnd / taperDist).coerceIn(0f, 1f) else 1f
+                wavePath.lineTo(x, centerY + sin((x * freq) + phase) * (currentAmplitude * taper))
+                x += stepPx
+            }
+            wavePath.lineTo(waveEndX, centerY)
+            canvas.drawPath(wavePath, wavePaint)
+        }
+
+        // Halo suave y cápsula vertical M3 Expressive
+        val haloPad = (3.2f + 2.2f * dragExpand) * density
+        haloRect.set(
+            currentX - thumbHalfW - haloPad,
+            centerY - thumbHalfH - haloPad,
+            currentX + thumbHalfW + haloPad,
+            centerY + thumbHalfH + haloPad
+        )
+        thumbHaloPaint.color = ColorUtils.setAlphaComponent(waveColor, (48 + 56 * dragExpand).toInt().coerceIn(0, 140))
+        val haloRadius = (thumbHalfW + haloPad)
+        canvas.drawRoundRect(haloRect, haloRadius, haloRadius, thumbHaloPaint)
+
+        thumbRect.set(
+            currentX - thumbHalfW,
+            centerY - thumbHalfH,
+            currentX + thumbHalfW,
+            centerY + thumbHalfH
+        )
+        canvas.drawRoundRect(thumbRect, thumbHalfW, thumbHalfW, thumbPaint)
+        canvas.drawRoundRect(thumbRect, thumbHalfW, thumbHalfW, thumbBorderPaint)
     }
-    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); handlerAnim.removeCallbacks(runnable) }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        animRunning = false
+        handlerAnim.removeCallbacks(runnable)
+    }
 }
 
 class CrtOverlayView(context: Context) : View(context) {

@@ -29,6 +29,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.GestureDetector
 import android.view.Gravity
@@ -121,25 +122,61 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var lyricsCardContainer: LinearLayout
     private lateinit var txtLyricsHeader: TextView
+    private lateinit var txtLyricsSourceBadge: TextView
+    private lateinit var btnChangeLyrics: Button
     private lateinit var btnToggleLyricsExpand: Button
     private lateinit var btnReloadLyrics: Button
+    private lateinit var btnOffsetMinus: Button
+    private lateinit var btnOffsetReset: Button
+    private lateinit var btnOffsetPlus: Button
+    private lateinit var btnLyricsCopy: Button
+    private lateinit var lyricsFrameContainer: FrameLayout
     private lateinit var lyricsScrollView: ScrollView
     private lateinit var lyricsLinesContainer: LinearLayout
+    private lateinit var btnResyncLyrics: TextView
+    private var btnResyncBg: FrostedGlassDrawable? = null
     private lateinit var txtTitle: TextView
     private lateinit var txtArtist: TextView
     private lateinit var wavySeekBar: WavySeekBar
     private lateinit var txtCurrentTime: TextView
     private lateinit var txtTotalTime: TextView
     private lateinit var btnPrev: ImageButton
-    private lateinit var btnPlayPause: ImageButton
+    private lateinit var btnPlayPause: ExpressivePlayPauseButton
     private lateinit var btnNext: ImageButton
-    private lateinit var btnShuffle: Button
+    private lateinit var floatingToolbar: LinearLayout
+    private lateinit var btnShuffle: ImageButton
     private lateinit var btnFavRadial: RadialLikeButton
-    private lateinit var btnLoop: Button
+    private lateinit var wrapLoop: LinearLayout
+    private lateinit var btnLoopIcon: ImageView
     private lateinit var dotLoop: View
+    private lateinit var btnTvModeToolbar: ImageButton
     private lateinit var btnQueueInPlayer: ImageButton
-    
     private lateinit var btnAddToPlaylist: Button
+    private lateinit var btnPlayerOptions: ImageButton
+
+    private var isShufflePulseActive: Boolean = false
+    private var shufflePulseAnimator: ValueAnimator? = null
+    private var playingFromPillDrawable: FrostedGlassDrawable? = null
+    private var prevWingDrawable: FrostedGlassDrawable? = null
+    private var nextWingDrawable: FrostedGlassDrawable? = null
+    private var toolbarBgDrawable: FrostedGlassDrawable? = null
+    private var shufflePillDrawable: GradientDrawable? = null
+    private var loopPillDrawable: GradientDrawable? = null
+    private var tvToolbarPillDrawable: GradientDrawable? = null
+    private var queueToolbarPillDrawable: GradientDrawable? = null
+    private var addPlaylistPillDrawable: FrostedGlassDrawable? = null
+    private var playerOptionsPillDrawable: FrostedGlassDrawable? = null
+    private var bottomNavDrawable: FrostedGlassDrawable? = null
+    private var navPillDrawables: List<GradientDrawable> = emptyList()
+    private var homeSearchCardDrawable: FrostedGlassDrawable? = null
+    private var homeSearchLeadingChipDrawable: FrostedGlassDrawable? = null
+    private var homeSearchArrowChipDrawable: FrostedGlassDrawable? = null
+    private var downloadBannerDrawable: FrostedGlassDrawable? = null
+    private var lyricsCardDrawable: FrostedGlassDrawable? = null
+    private var playlistSearchBar: M3ExpressiveSearchBar? = null
+    private lateinit var sheetBackdropScrim: View
+    private lateinit var homeSearchLeadingIcon: ImageView
+    private lateinit var homeSearchArrowIcon: ImageView
     private lateinit var txtFypHeader: TextView
     private lateinit var fypContainer: LinearLayout
     
@@ -173,7 +210,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSettingsNav: Button
     private lateinit var homeSearchToggleCard: LinearLayout
     private lateinit var txtHomeSearchToggleLabel: TextView
-    private lateinit var txtHomeSearchToggleArrow: TextView
     private lateinit var homeSearchCollapsibleContainer: FrameLayout
     private var isHomeSearchExpanded: Boolean = false
     private var lastPendingDownloadsCount: Int = 0
@@ -205,9 +241,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var usageStatsManager: UsageStatsManager
     private lateinit var homeSectionsBuilder: HomeSectionsBuilder
     private lateinit var nowPlayingSheet: NowPlayingSheetLayout
+    private lateinit var contentColumn: LinearLayout
     private lateinit var contentFrame: FrameLayout
     private lateinit var homeContent: LinearLayout
+    private lateinit var settingsContent: LinearLayout
     private lateinit var homeHeaderTitle: TextView
+    private lateinit var downloadProgressBanner: LinearLayout
+    private lateinit var txtDownloadProgressStatus: TextView
+    private lateinit var txtDownloadProgressFolder: TextView
+    private lateinit var txtDownloadProgressPercent: TextView
+    private lateinit var wavyDownloadBar: WavyDownloadProgressView
+    private var isDownloadBannerVisible: Boolean = false
     private lateinit var homePlaylistsSlot: FrameLayout
     private lateinit var homeRecommendationsSlot: FrameLayout
     private lateinit var homeArtistsSlot: FrameLayout
@@ -241,6 +285,7 @@ class MainActivity : AppCompatActivity() {
             currentIndex = index
             nombrePlaylistActual = playlistName
             txtTitle.text = title
+            txtTitle.isSelected = true
             txtArtist.text = "Playlist: $playlistName"
             if (::imgVinyl.isInitialized) {
                 imgVinyl.syncWaveColors(currentTheme.accent, currentTheme.w2c1, triggerPulse = true)
@@ -301,16 +346,17 @@ class MainActivity : AppCompatActivity() {
             loadLyricsForTrack(songPath, title)
             viewModel.triggerFypForSong(songPath, title)
             if (::queueAdapter.isInitialized) queueAdapter.notifyDataSetChanged()
+            playlistsController.refreshSongRowsTheme(currentTheme)
+            artistChannelControllerInstance?.refreshPlayingHighlight()
         }
 
         override fun onPlaybackStateChanged(isPlaying: Boolean) {
             if (::nowPlayingSheet.isInitialized) {
-                nowPlayingSheet.miniPlayPauseBtn.setImageResource(
-                    if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
-                )
+                nowPlayingSheet.miniPlayPauseBtn.setPlayingMorph(isPlaying)
             }
+            lyricsController.updateSyncLoopState()
             if (isPlaying) {
-                btnPlayPause.setImageResource(android.R.drawable.ic_media_pause)
+                btnPlayPause.setPlayingMorph(true)
                 if (::btnTvFsPlayPause.isInitialized) btnTvFsPlayPause.setImageResource(android.R.drawable.ic_media_pause)
                 wavySeekBar.isWaving = true
                 imgVinyl.isSpinning = true
@@ -325,7 +371,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 flushPendingListenTime()
                 lastListenTickRealtimeMs = 0L
-                btnPlayPause.setImageResource(android.R.drawable.ic_media_play)
+                btnPlayPause.setPlayingMorph(false)
                 if (::btnTvFsPlayPause.isInitialized) btnTvFsPlayPause.setImageResource(android.R.drawable.ic_media_play)
                 wavySeekBar.isWaving = false
                 imgVinyl.isSpinning = false
@@ -381,12 +427,24 @@ class MainActivity : AppCompatActivity() {
                 if (!isTvMode) {
                     extraerTemaDinamicoDeCaratula(bitmap)
                 }
-            } else if (!isTvMode && currentPath != null && !currentPath.startsWith("LIVE_STREAM|") && !currentPath.startsWith("PENDING_YT|")) {
+            } else if (currentPath != null && !currentPath.startsWith("LIVE_STREAM|") && !currentPath.startsWith("PENDING_YT|")) {
                 lifecycleScope.launch(Dispatchers.IO) {
-                    val fallbackBmp = coverArtManager.resolveTrackBitmap(File(currentPath), 300)
+                    val fallbackBmp = coverArtManager.loadRealTrackBitmap(File(currentPath), 600)
                     withContext(Dispatchers.Main) {
                         if (fallbackBmp != null && playlistActual.getOrNull(currentIndex) == currentPath) {
-                            extraerTemaDinamicoDeCaratula(fallbackBmp)
+                            imgVinyl.bitmap = fallbackBmp
+                            imgVinyl.syncWaveColors(currentTheme.accent, currentTheme.w2c1, triggerPulse = true)
+                            if (::nowPlayingSheet.isInitialized) {
+                                nowPlayingSheet.updateNowPlayingMeta(
+                                    txtTitle.text.toString(),
+                                    nombrePlaylistActual,
+                                    fallbackBmp,
+                                    musicService?.isPlaying() == true
+                                )
+                            }
+                            if (!isTvMode) {
+                                extraerTemaDinamicoDeCaratula(fallbackBmp)
+                            }
                         }
                     }
                 }
@@ -408,6 +466,7 @@ class MainActivity : AppCompatActivity() {
             currentIndex = 0
             nombrePlaylistActual = "General"
             txtTitle.text = "Selecciona una pista"
+            txtTitle.isSelected = true
             txtArtist.text = "Lista de Reproduccion"
             txtCurrentTime.text = "00:00"
             txtTotalTime.text = "00:00"
@@ -415,7 +474,7 @@ class MainActivity : AppCompatActivity() {
             wavySeekBar.isWaving = false
             imgVinyl.isSpinning = false
             imgVinyl.bitmap = null
-            btnPlayPause.setImageResource(android.R.drawable.ic_media_play)
+            btnPlayPause.setPlayingMorph(false)
             if (::nowPlayingSheet.isInitialized) {
                 nowPlayingSheet.updateNowPlayingMeta("Sin reproducción", "Toca para abrir el reproductor", null, false)
                 nowPlayingSheet.miniCoverView.setImageBitmap(null)
@@ -525,6 +584,7 @@ class MainActivity : AppCompatActivity() {
         updateUIColors(currentTheme)
         setContentView(mainLayout)
         YtDlpConcurrencyGuard.markUiStarted()
+        YtDlpWarmEngineService.ensureStarted(this)
         actualizarBarraProgreso()
 
         liveVideoThemeController = LiveVideoThemeController(lifecycleScope) { primary, secondary, _, _ ->
@@ -543,10 +603,9 @@ class MainActivity : AppCompatActivity() {
                 if (fRecien.exists() && !tempMap.containsKey("Recien agregados")) {
                     tempMap["Recien agregados"] = emptyList()
                 }
-                viewModel.downloadProgress.value.keys.forEach {
-                    if (!it.startsWith(".") && !tempMap.containsKey(it)) {
-                        tempMap[it] = emptyList()
-                    }
+                val activeFolder = viewModel.downloadBarState.value.folderName
+                if (activeFolder.isNotBlank() && !activeFolder.startsWith(".") && !tempMap.containsKey(activeFolder)) {
+                    tempMap[activeFolder] = emptyList()
                 }
                 mapPlaylists = tempMap
                 renderizarListaDeCarpetas()
@@ -621,34 +680,44 @@ class MainActivity : AppCompatActivity() {
                 fypContainer.visibility = View.VISIBLE
                 txtFypHeader.text = viewModel.fypHeaderLabel.value.ifBlank { "Canciones recomendadas" }
                 txtFypHeader.tag = "FYP_HEADER"
-                txtFypHeader.applyContrastingText(currentTheme.isDark)
-                for (item in recs) {
+                txtFypHeader.setTextColor(neutralPrimaryInk(currentTheme))
+                txtFypHeader.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                fypContainer.markSkipMonoTree()
+                recs.forEachIndexed { idx, item ->
                     val vid = item["id"] ?: ""
                     val vtitle = item["title"] ?: ""
                     val vthumb = item["thumbnail"] ?: ""
-                    
-                    val row = LinearLayout(this@MainActivity).apply { 
+
+                    val row = LinearLayout(this@MainActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(25, 25, 25, 25)
-                        background = getGlassDrawable(currentTheme.isDark)
-                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 8, 0, 8) } 
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { setMargins(0, 0, 0, dp(3)) }
+                        attachElasticPressFeedback(0.98f)
                     }
-                    val imgC = ImageView(this@MainActivity).apply { 
-                        layoutParams = LinearLayout.LayoutParams(130, 130).apply { setMargins(0, 0, 30, 0) }
+                    applyM3SegmentedBackground(row, idx, recs.size, currentTheme, ::dp, isActive = false, outerDp = 22, innerDp = 8, onElevatedSurface = true)
+
+                    val coverSize = dp(50)
+                    val imgC = ImageView(this@MainActivity).apply {
+                        layoutParams = LinearLayout.LayoutParams(coverSize, coverSize).apply { marginEnd = dp(12) }
                         scaleType = ImageView.ScaleType.CENTER_CROP
                         clipToOutline = true
-                        outlineProvider = SharedOutlines.round20
-                        setBackgroundColor(Color.parseColor(if(currentTheme.isDark) "#2A2A2A" else "#E0E0E0")) 
+                        outlineProvider = SharedOutlines.rounded(dp(14).toFloat())
+                        setBackgroundColor(m3ChipBg(currentTheme, active = false))
                     }
                     loadExternalImageAsync(vthumb, imgC)
-                    val txtN = TextView(this@MainActivity).apply { 
+                    val txtN = TextView(this@MainActivity).apply {
                         text = vtitle
-                        textSize = 15f
+                        textSize = 14.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                         maxLines = 2
                         ellipsize = android.text.TextUtils.TruncateAt.END
-                        applyContrastingText(currentTheme.isDark)
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) 
+                        setTextColor(neutralPrimaryInk(currentTheme))
+                        setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     }
                     row.addView(imgC)
                     row.addView(txtN)
@@ -667,12 +736,70 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            viewModel.downloadProgress.collect { progressMap ->
-                for (i in 0 until playlistFoldersContainer.childCount) {
-                    val child = playlistFoldersContainer.getChildAt(i)
-                    if (child is FrameLayout && child.tag != null) {
-                        val folderName = child.tag as String
-                        (child.getChildAt(0) as? WaveFillView)?.progress = progressMap[folderName] ?: 0f
+            CoverArtUpdateBus.events.collect { event ->
+                val audioFile = File(event.audioPath)
+                coverArtManager.invalidateTrackAndPlaylist(audioFile)
+                val currentPath = playlistActual.getOrNull(currentIndex)
+                if (currentPath == event.audioPath) {
+                    val freshBmp = withContext(Dispatchers.IO) {
+                        coverArtManager.loadRealTrackBitmap(audioFile, 600)
+                    }
+                    if (freshBmp != null && playlistActual.getOrNull(currentIndex) == event.audioPath) {
+                        imgVinyl.bitmap = freshBmp
+                        imgVinyl.syncWaveColors(currentTheme.accent, currentTheme.w2c1, triggerPulse = true)
+                        if (::nowPlayingSheet.isInitialized) {
+                            nowPlayingSheet.updateNowPlayingMeta(
+                                txtTitle.text.toString(),
+                                nombrePlaylistActual,
+                                freshBmp,
+                                musicService?.isPlaying() == true
+                            )
+                        }
+                        if (!isTvMode) {
+                            extraerTemaDinamicoDeCaratula(freshBmp)
+                        }
+                        musicService?.refreshCurrentAlbumArt()
+                    }
+                }
+                if (::queueAdapter.isInitialized) {
+                    val qIdx = playlistActual.indexOf(event.audioPath)
+                    if (qIdx >= 0) queueAdapter.notifyItemChanged(qIdx)
+                }
+                playlistsController.invalidateLibraryCache()
+                refreshHomeSections()
+                renderizarListaDeCarpetas()
+            }
+        }
+
+        lifecycleScope.launch {
+            viewModel.downloadBarState.collect { state ->
+                if (!::downloadProgressBanner.isInitialized) return@collect
+                if (!state.visible) {
+                    isDownloadBannerVisible = false
+                    downloadProgressBanner.visibility = View.GONE
+                    wavyDownloadBar.reset()
+                    applyTopBannerContentSpacing(false)
+                } else {
+                    isDownloadBannerVisible = true
+                    downloadProgressBanner.visibility = View.VISIBLE
+                    applyTopBannerContentSpacing(true)
+                    if (state.indeterminate) {
+                        txtDownloadProgressStatus.text = "Preparando..."
+                        txtDownloadProgressFolder.text = state.folderName
+                        txtDownloadProgressFolder.visibility = if (state.folderName.isNotBlank()) View.VISIBLE else View.GONE
+                        txtDownloadProgressPercent.visibility = View.GONE
+                        wavyDownloadBar.setIndeterminate()
+                    } else {
+                        val pct = state.progressPercent.coerceIn(0, 100)
+                        txtDownloadProgressStatus.text = if (state.folderName.isNotBlank()) {
+                            "Descargando · ${state.folderName}"
+                        } else {
+                            "Descargando..."
+                        }
+                        txtDownloadProgressFolder.visibility = View.GONE
+                        txtDownloadProgressPercent.visibility = View.VISIBLE
+                        txtDownloadProgressPercent.text = "${pct}%"
+                        wavyDownloadBar.setProgressPercent(pct)
                     }
                 }
             }
@@ -685,12 +812,14 @@ class MainActivity : AppCompatActivity() {
                     txtFypHeader.visibility = View.VISIBLE
                     fypContainer.visibility = View.VISIBLE
                     txtFypHeader.text = "Buscando recomendaciones..."
-                    txtFypHeader.applyContrastingText(currentTheme.isDark)
-                    fypContainer.addView(TextView(this@MainActivity).apply { 
-                        text = "Analizando canción y buscando recomendaciones..."; 
-                        gravity = Gravity.CENTER; 
-                        setPadding(0, 40, 0, 40); 
-                        applyContrastingText(currentTheme.isDark) 
+                    txtFypHeader.setTextColor(neutralPrimaryInk(currentTheme))
+                    txtFypHeader.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                    fypContainer.addView(TextView(this@MainActivity).apply {
+                        text = "Analizando canción y buscando recomendaciones..."
+                        gravity = Gravity.CENTER
+                        setPadding(0, 40, 0, 40)
+                        setTextColor(neutralSecondaryInk(currentTheme, 0.74f))
+                        setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
                     })
                 }
             }
@@ -717,8 +846,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
         aplicarMargenBarraNavegacionInferior()
-        UpdateChecker.verificarActualizacion(this)
+        val fromUpdateNotif = intent?.getBooleanExtra(UpdateChecker.EXTRA_TRIGGER_UPDATE, false) == true
+        UpdateChecker.verificarActualizacion(this, forzar = fromUpdateNotif, activeTheme = currentTheme)
         solicitarExencionBateria()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(UpdateChecker.EXTRA_TRIGGER_UPDATE, false)) {
+            UpdateChecker.verificarActualizacion(this, forzar = true, activeTheme = currentTheme)
+        }
     }
 
 
@@ -770,189 +908,328 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateLiveThemeColors(t: ThemeColors) {
-        waveBackgroundView.theme = t; artistChannelControllerInstance?.applyTheme(t)
-        wavySeekBar.setColors(t.accentLight, t.accent, t.accentDark)
+        waveBackgroundView.theme = t
+        artistChannelControllerInstance?.applyTheme(t)
+        applyDownloadBannerTheme(t, polarityChanged = lastAppliedGlassDark != t.isDark)
 
-        (btnPrev.background as? GradientDrawable)?.setColor(t.accentLight)
-        (btnPlayPause.background as? GradientDrawable)?.setColor(t.accent)
-        (btnNext.background as? GradientDrawable)?.setColor(t.accentLight)
-        (bottomNavGlass.background as? GradientDrawable)?.setColor(t.navBg)
+        updateExpressivePlayerTheme(t)
+        updateBottomNavTheme(t)
+        updateHomeSearchTheme(t)
+        playlistSearchBar?.applyTheme(t)
 
-        if (isLooping) {
-            (dotLoop.background as? GradientDrawable)?.setColor(t.accent)
-            dotLoop.invalidate()
-        }
-
-        val iconTint = if (t.isDark) Color.WHITE else Color.BLACK
-        btnPrev.setColorFilter(iconTint)
-        btnNext.setColorFilter(iconTint)
-
-        txtPlayingFrom.setTextColor(t.textPrimary)
-        txtTitle.setTextColor(t.textPrimary)
-        txtArtist.setTextColor(t.textSecondary)
-        txtCurrentTime.setTextColor(t.textPrimary)
-        txtTotalTime.setTextColor(t.textPrimary)
-        btnShuffle.setTextColor(t.textPrimary)
-        btnLoop.setTextColor(t.textPrimary)
-        btnHomeNav.setTextColor(t.textPrimary)
-        btnPlaylistsNav.setTextColor(t.textPrimary)
-        btnSettingsNav.setTextColor(t.textPrimary)
         val polarityChanged = lastAppliedGlassDark != t.isDark
-        if (polarityChanged) lastAppliedGlassDark = t.isDark
-        if (::homeSearchToggleCard.isInitialized) {
-            if (polarityChanged) {
-                homeSearchToggleCard.background = getGlassDrawable(t.isDark)
-                sectionSearch.background = getGlassDrawable(t.isDark)
-            }
-            txtHomeSearchToggleLabel.setTextColor(t.textPrimary)
-            txtHomeSearchToggleArrow.setTextColor(t.accent)
+        if (polarityChanged) {
+            lastAppliedGlassDark = t.isDark
+            applySystemBarsPolarity(t.isDark)
         }
-        updateQueueInPlayerButton(t)
 
-        if (::btnAddToPlaylist.isInitialized) {
-            btnAddToPlaylist.setTextColor(t.textPrimary)
-            (btnAddToPlaylist.background as? GradientDrawable)?.setColor(
-                if (t.isDark) Color.parseColor("#4D000000") else Color.parseColor("#66FFFFFF")
-            )
+        if (::txtQueueHeader.isInitialized) {
+            txtQueueHeader.setTextColor(neutralPrimaryInk(t))
+            txtQueueHeader.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
         }
         if (::txtFypHeader.isInitialized) {
-            txtFypHeader.setTextColor(t.textPrimary)
+            txtFypHeader.setTextColor(neutralPrimaryInk(t))
+            txtFypHeader.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
         }
-
-        btnFavRadial.themeColors = t
-        imgVinyl.syncWaveColors(t.accent, t.w2c1, triggerPulse = false)
-        if (::lyricsCardContainer.isInitialized) {
-            if (polarityChanged) lyricsCardContainer.background = getGlassDrawable(t.isDark)
-            val headerRow = lyricsCardContainer.getChildAt(0) as? LinearLayout
-            if (headerRow != null) {
-                for (i in 0 until headerRow.childCount) {
-                    (headerRow.getChildAt(i) as? TextView)?.applyContrastingText(t.isDark)
-                }
-            }
-            refreshLyricsHighlight(forceScroll = false)
-        }
+        updateFypAndLyricsTheme(t)
         if (::homeHeaderTitle.isInitialized) {
-            homeHeaderTitle.setTextColor(t.textPrimary)
+            homeHeaderTitle.setTextColor(neutralPrimaryInk(t))
+            homeHeaderTitle.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
         }
         applyThemeToHomeSections(t)
+        playlistsController.applyTheme(t)
+        settingsController.applyTheme(t)
         updateNowPlayingSheetTheme(t)
-    
-        
-    
+
         if (::contentFrame.isInitialized) contentFrame.applyMonoTextTree(t.isDark)
     }
 
     private fun updateUIColors(t: ThemeColors) {
         hasPendingFullUiSync = false
-        waveBackgroundView.theme = t; artistChannelControllerInstance?.applyTheme(t)
-        txtPlayingFrom.applyContrastingText(t.isDark); imgVinyl.holeColor = t.bgBase; imgVinyl.syncWaveColors(t.accent, t.w2c1, triggerPulse = false); txtTitle.applyContrastingText(t.isDark); txtArtist.applyContrastingText(t.isDark)
-        wavySeekBar.setColors(t.accentLight, t.accent, t.accentDark); txtCurrentTime.applyContrastingText(t.isDark); txtTotalTime.applyContrastingText(t.isDark)
-        btnPrev.background = GradientDrawable().apply { setColor(t.accentLight); cornerRadius = 80f }; btnPrev.setColorFilter(if (t.isDark) Color.WHITE else Color.BLACK)
-        btnPlayPause.background = GradientDrawable().apply { setColor(t.accent); cornerRadius = 50f }; btnPlayPause.setColorFilter(Color.WHITE)
-        btnNext.background = GradientDrawable().apply { setColor(t.accentLight); cornerRadius = 80f }; btnNext.setColorFilter(if (t.isDark) Color.WHITE else Color.BLACK)
-        btnShuffle.applyContrastingText(t.isDark); btnLoop.applyContrastingText(t.isDark)
-        (dotLoop.background as GradientDrawable).setColor(if (isLooping) t.accent else Color.TRANSPARENT); dotLoop.invalidate()
-        btnFavRadial.themeColors = t
-        
+        val polarityChanged = lastAppliedGlassDark != t.isDark
+        lastAppliedGlassDark = t.isDark
+        if (polarityChanged) applySystemBarsPolarity(t.isDark)
+        waveBackgroundView.theme = t
+        artistChannelControllerInstance?.applyTheme(t)
+        updateExpressivePlayerTheme(t)
+        updateFypAndLyricsTheme(t)
+
+        if (::homeHeaderTitle.isInitialized) {
+            homeHeaderTitle.setTextColor(neutralPrimaryInk(t))
+            homeHeaderTitle.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        applyThemeToHomeSections(t)
+        updateNowPlayingSheetTheme(t)
+        updateHomeSearchTheme(t)
+        playlistSearchBar?.applyTheme(t)
+        playlistsController.applyTheme(t)
+        settingsController.applyTheme(t)
+
+        if (::txtQueueHeader.isInitialized) {
+            txtQueueHeader.setTextColor(neutralPrimaryInk(t))
+            txtQueueHeader.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+        if (::downloadProgressBanner.isInitialized) {
+            applyDownloadBannerTheme(t, polarityChanged = true)
+        }
+        updateBottomNavTheme(t)
+        if (::tabScrollView.isInitialized) {
+            actualizarNavActivo(tabScrollView.currentPage)
+        }
+        if (::queueAdapter.isInitialized) queueAdapter.notifyDataSetChanged()
+
+        if (::contentFrame.isInitialized) contentFrame.applyMonoTextTree(t.isDark)
+    }
+
+    private fun updateFypAndLyricsTheme(t: ThemeColors) {
+        val primaryInk = neutralPrimaryInk(t)
+        val secondaryInk = neutralSecondaryInk(t, 0.74f)
         if (::lyricsCardContainer.isInitialized) {
-            lyricsCardContainer.background = getGlassDrawable(t.isDark)
-            val headerRow = lyricsCardContainer.getChildAt(0) as? LinearLayout
-            if (headerRow != null) {
-                for (i in 0 until headerRow.childCount) {
-                    (headerRow.getChildAt(i) as? TextView)?.applyContrastingText(t.isDark)
+            lyricsCardDrawable?.apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(m3ElevatedInnerFill(t, active = false))
+                setStroke(0, Color.TRANSPARENT)
+            }
+            for (rowIdx in 0..1) {
+                val barRow = lyricsCardContainer.getChildAt(rowIdx) as? LinearLayout ?: continue
+                for (i in 0 until barRow.childCount) {
+                    val child = barRow.getChildAt(i) as? TextView ?: continue
+                    val isSourceLabel = ::txtLyricsSourceBadge.isInitialized && child === txtLyricsSourceBadge
+                    child.setTextColor(if (isSourceLabel) secondaryInk else primaryInk)
+                    child.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                    (child.background as? FrostedGlassDrawable)?.apply {
+                        setColor(m3ChipBg(t, active = false))
+                        setStroke(0, Color.TRANSPARENT)
+                    }
+                }
+            }
+            if (::btnResyncLyrics.isInitialized) {
+                btnResyncBg?.apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(
+                        ColorUtils.setAlphaComponent(
+                            if (t.isDark) Color.rgb(24, 24, 28) else Color.rgb(242, 242, 246),
+                            234
+                        )
+                    )
+                    setStroke(0, Color.TRANSPARENT)
+                }
+                btnResyncLyrics.setTextColor(primaryInk)
+                btnResyncLyrics.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+            lyricsController.updateHeaderLabels()
+            if (currentLyrics.isEmpty() && ::lyricsLinesContainer.isInitialized) {
+                (lyricsLinesContainer.getChildAt(0) as? TextView)?.apply {
+                    setTextColor(secondaryInk)
+                    setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
                 }
             }
             refreshLyricsHighlight(forceScroll = false)
         }
-        if (::btnAddToPlaylist.isInitialized) {
-            btnAddToPlaylist.applyContrastingText(t.isDark)
-            btnAddToPlaylist.background = getGlassDrawable(t.isDark)
+        if (::txtFypHeader.isInitialized) {
+            txtFypHeader.setTextColor(primaryInk)
+            txtFypHeader.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
         }
-        txtFypHeader.applyContrastingText(t.isDark)
-        for(i in 0 until fypContainer.childCount){ 
-            val row = fypContainer.getChildAt(i) as? LinearLayout ?: continue
-            row.background = getGlassDrawable(t.isDark)
-            (row.getChildAt(1) as? TextView)?.applyContrastingText(t.isDark) 
+        if (::fypContainer.isInitialized) {
+            val count = fypContainer.childCount
+            for (i in 0 until count) {
+                val row = fypContainer.getChildAt(i) as? LinearLayout ?: continue
+                applyM3SegmentedBackground(row, i, count, t, ::dp, isActive = false, outerDp = 22, innerDp = 8, onElevatedSurface = true)
+                (row.getChildAt(1) as? TextView)?.apply {
+                    setTextColor(primaryInk)
+                    setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                }
+            }
+        }
+    }
+
+    private fun updateHomeSearchTheme(t: ThemeColors) {
+        val primaryInk = neutralPrimaryInk(t)
+        if (::homeSearchToggleCard.isInitialized) {
+            homeSearchCardDrawable?.apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(m3InputBg(t))
+                setStroke(0, Color.TRANSPARENT)
+            }
+            val leadFill = m3ChipBg(t, active = isHomeSearchExpanded)
+            homeSearchLeadingChipDrawable?.apply {
+                setColor(leadFill)
+                setStroke(0, Color.TRANSPARENT)
+            }
+            homeSearchLeadingIcon.setColorFilter(if (isHomeSearchExpanded) neutralInvertedInk(t) else primaryInk)
+
+            txtHomeSearchToggleLabel.setTextColor(primaryInk)
+            txtHomeSearchToggleLabel.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+
+            val arrowFill = m3ChipBg(t, active = false)
+            homeSearchArrowChipDrawable?.apply {
+                setColor(arrowFill)
+                setStroke(0, Color.TRANSPARENT)
+            }
+            homeSearchArrowIcon.setColorFilter(primaryInk)
+        }
+        searchController.applyTheme(t)
+    }
+
+    private fun updateExpressivePlayerTheme(t: ThemeColors) {
+        if (!::txtPlayingFrom.isInitialized) return
+
+        val primaryInk = neutralPrimaryInk(t)
+        val secondaryInk = neutralSecondaryInk(t, 0.74f)
+        val invertedBg = neutralInvertedBg(t)
+        val invertedInk = neutralInvertedInk(t)
+
+        // Píldora tonal neutra superior plana
+        val pillFill = expressivePillBg(t)
+        playingFromPillDrawable?.apply {
+            setColor(pillFill)
+            setStroke(0, Color.TRANSPARENT)
+        }
+        txtPlayingFrom.setTextColor(primaryInk)
+        txtPlayingFrom.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+
+        // Vinilo + WavySeekBar (reservan color dinámico de la portada) + Tipografía blanca/negra
+        imgVinyl.isDarkTheme = t.isDark
+        imgVinyl.holeColor = t.bgBase
+        imgVinyl.syncWaveColors(t.accent, t.w2c1, triggerPulse = false)
+
+        txtTitle.setTextColor(primaryInk)
+        txtTitle.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        txtArtist.setTextColor(secondaryInk)
+        txtArtist.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+
+        val seekThumb = if (t.isDark) ColorUtils.blendARGB(t.accent, Color.WHITE, 0.22f) else t.accentDark
+        wavySeekBar.setColors(t.accentLight, t.accent, seekThumb)
+        txtCurrentTime.setTextColor(secondaryInk)
+        txtTotalTime.setTextColor(secondaryInk)
+        txtCurrentTime.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        txtTotalTime.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+
+        // Expressive Button Group: alas planas neutras + Play/Pause en contraste invertido blanco/negro
+        val wingBg = expressiveWingBg(t)
+        prevWingDrawable?.apply {
+            setColor(wingBg)
+            setStroke(0, Color.TRANSPARENT)
+        }
+        nextWingDrawable?.apply {
+            setColor(wingBg)
+            setStroke(0, Color.TRANSPARENT)
+        }
+        btnPrev.setColorFilter(primaryInk)
+        btnNext.setColorFilter(primaryInk)
+
+        btnPlayPause.applyThemeColors(
+            fillColor = invertedBg,
+            iconTint = invertedInk,
+            strokeWidthPx = 0,
+            strokeColor = 0
+        )
+
+        // Floating Toolbar plana neutra
+        toolbarBgDrawable?.apply {
+            setColor(expressiveToolbarBg(t))
+            setStroke(0, Color.TRANSPARENT)
+        }
+        val inactiveIconColor = ColorUtils.setAlphaComponent(primaryInk, 224)
+
+        if (!isShufflePulseActive) {
+            shufflePillDrawable?.setColor(Color.TRANSPARENT)
+            btnShuffle.setColorFilter(inactiveIconColor)
         }
 
-        if (::homeHeaderTitle.isInitialized) {
-            homeHeaderTitle.applyContrastingText(t.isDark)
-        }
-        applyThemeToHomeSections(t)
-        updateNowPlayingSheetTheme(t)
-        
-        searchInput.applyContrastingInput(t.isDark); searchInput.background = getGlassDrawable(t.isDark)
-        txtFoldersHeader.applyContrastingText(t.isDark); txtFolderTitle.applyContrastingText(t.isDark)
-        btnBackFolder.applyContrastingText(t.isDark); btnSelectMode.applyContrastingText(t.isDark); btnDeleteSelected.setColorFilter(if (t.isDark) Color.WHITE else Color.BLACK)
-        if (::btnSelectAll.isInitialized) {
-            btnSelectAll.applyContrastingText(t.isDark); btnSelectAll.background = getGlassDrawable(t.isDark)
-            btnAddSelectedToPlaylist.applyContrastingText(t.isDark); btnAddSelectedToPlaylist.background = getGlassDrawable(t.isDark)
-            btnRenameSelected.applyContrastingText(t.isDark); btnRenameSelected.background = getGlassDrawable(t.isDark)
-            btnDeleteSelected.background = getGlassDrawable(t.isDark)
-        }
-        txtQueueHeader.applyContrastingText(t.isDark)
-        txtSearchHeader.applyContrastingText(t.isDark)
-        inputYtSearch.applyContrastingInput(t.isDark); inputYtSearch.background = getGlassDrawable(t.isDark)
-        btnDoSearch.applyContrastingText(t.isDark); resultContainer.background = getGlassDrawable(t.isDark)
-        if (::btnDownloadPlaylist.isInitialized) {
-            btnDownloadPlaylist.applyContrastingText(t.isDark)
-            btnDownloadPlaylist.background = getGlassDrawable(t.isDark)
-        }
-        if (::txtDownloadQueueStatus.isInitialized) {
-            txtDownloadQueueStatus.applyContrastingText(t.isDark)
-            txtDownloadQueueStatus.background = getGlassDrawable(t.isDark)
-        }
-        
-        txtSettingsHeader.applyContrastingText(t.isDark)
-        switchCrossfade.applyContrastingText(t.isDark)
-        if (::btnOpcionesDescarga.isInitialized) {
-            btnOpcionesDescarga.background = getGlassDrawable(t.isDark)
-            btnOpcionesDescarga.applyContrastingText(t.isDark)
-        }
-        btnSleepTimer.background = getGlassDrawable(t.isDark); btnSleepTimer.applyContrastingText(t.isDark)
-        btnCrearPlaylist.background = getGlassDrawable(t.isDark); btnCrearPlaylist.applyContrastingText(t.isDark)
-        btnCambiarTema.background = getGlassDrawable(t.isDark); btnCambiarTema.applyContrastingText(t.isDark)
-        bottomNavGlass.background = GradientDrawable().apply { setColor(t.navBg); cornerRadius = 80f; setStroke(2, Color.parseColor(if(t.isDark) "#44FFFFFF" else "#44000000")) }
-        btnHomeNav.applyContrastingText(t.isDark); btnPlaylistsNav.applyContrastingText(t.isDark); btnSettingsNav.applyContrastingText(t.isDark)
-        if (::homeSearchToggleCard.isInitialized) {
-            homeSearchToggleCard.background = getGlassDrawable(t.isDark)
-            txtHomeSearchToggleLabel.applyContrastingText(t.isDark)
-            txtHomeSearchToggleArrow.setTextColor(t.accent)
-            sectionSearch.background = getGlassDrawable(t.isDark)
-        }
+        updateLoopToolbarButton(t)
+        btnFavRadial.themeColors = t
+        updateTvToolbarButton(t)
         updateQueueInPlayerButton(t)
+
+        // Acciones secundarias debajo de la barra flotante (planas neutras)
+        val actionFill = expressiveToolbarBg(t)
+        if (::btnAddToPlaylist.isInitialized) {
+            addPlaylistPillDrawable?.apply {
+                setColor(actionFill)
+                setStroke(0, Color.TRANSPARENT)
+            }
+            btnAddToPlaylist.setTextColor(primaryInk)
+            btnAddToPlaylist.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            btnAddToPlaylist.compoundDrawablesRelative.firstOrNull()?.setTint(primaryInk)
+        }
+        if (::btnPlayerOptions.isInitialized) {
+            playerOptionsPillDrawable?.apply {
+                setColor(actionFill)
+                setStroke(0, Color.TRANSPARENT)
+            }
+            btnPlayerOptions.setColorFilter(primaryInk)
+        }
+
+        if (isShufflePulseActive) {
+            btnShuffle.setColorFilter(invertedInk)
+        }
+    }
+
+    private fun updateLoopToolbarButton(t: ThemeColors) {
+        if (!::wrapLoop.isInitialized) return
+        val primaryInk = neutralPrimaryInk(t)
+        val inactiveIconColor = ColorUtils.setAlphaComponent(primaryInk, 224)
+        if (isLooping) {
+            val activeBg = neutralInvertedBg(t)
+            val onActive = neutralInvertedInk(t)
+            loopPillDrawable?.setColor(activeBg)
+            btnLoopIcon.setColorFilter(onActive)
+            (dotLoop.background as? GradientDrawable)?.setColor(onActive)
+        } else {
+            loopPillDrawable?.setColor(Color.TRANSPARENT)
+            btnLoopIcon.setColorFilter(inactiveIconColor)
+            (dotLoop.background as? GradientDrawable)?.setColor(Color.TRANSPARENT)
+        }
+        dotLoop.invalidate()
+        wrapLoop.invalidate()
+    }
+
+    private fun updateTvToolbarButton(t: ThemeColors) {
+        if (!::btnTvModeToolbar.isInitialized) return
+        val primaryInk = neutralPrimaryInk(t)
+        val inactiveIconColor = ColorUtils.setAlphaComponent(primaryInk, 224)
+        if (isTvMode) {
+            tvToolbarPillDrawable?.setColor(neutralInvertedBg(t))
+            btnTvModeToolbar.setColorFilter(neutralInvertedInk(t))
+        } else {
+            tvToolbarPillDrawable?.setColor(Color.TRANSPARENT)
+            btnTvModeToolbar.setColorFilter(inactiveIconColor)
+        }
+        btnTvModeToolbar.invalidate()
+    }
+
+    private fun updateBottomNavTheme(t: ThemeColors) {
+        if (!::bottomNavGlass.isInitialized) return
+        bottomNavDrawable?.apply {
+            cornerRadius = dp(31).toFloat()
+            setColor(expressiveMiniSurfaceFill(t))
+            setStroke(0, Color.TRANSPARENT)
+        }
         if (::tabScrollView.isInitialized) {
             actualizarNavActivo(tabScrollView.currentPage)
         }
-        
-        if (::queueAdapter.isInitialized) queueAdapter.notifyDataSetChanged()
-        for (i in 0 until playlistFoldersContainer.childCount) {
-            val child = playlistFoldersContainer.getChildAt(i)
-            if (child is FrameLayout && child.tag != null) {
-                child.background = getGlassDrawable(t.isDark)
-                (child.getChildAt(0) as? WaveFillView)?.themeColor = t.accent
-                val row = child.getChildAt(1) as? LinearLayout ?: continue
-                (row.getChildAt(1) as? TextView)?.applyContrastingText(t.isDark)
-                (row.getChildAt(2) as? ImageButton)?.setColorFilter(if (t.isDark) Color.WHITE else Color.BLACK)
-            }
-        }
-        for (i in 0 until songsListVerticalContainer.childCount) { 
-            val row = songsListVerticalContainer.getChildAt(i) as? LinearLayout ?: continue
-            row.background = getGlassDrawable(t.isDark)
-            (row.getChildAt(1) as? TextView)?.applyContrastingText(t.isDark) 
-        }
-    
-        
-    
-        if (::contentFrame.isInitialized) contentFrame.applyMonoTextTree(t.isDark)
     }
 
     private var queuePreloadJob: kotlinx.coroutines.Job? = null
 
     private fun crearPantallaReproductor() {
-        contentFrame = FrameLayout(this).apply { layoutParams = CoordinatorLayout.LayoutParams(CoordinatorLayout.LayoutParams.MATCH_PARENT, CoordinatorLayout.LayoutParams.MATCH_PARENT) }
+        contentColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = CoordinatorLayout.LayoutParams(
+                CoordinatorLayout.LayoutParams.MATCH_PARENT,
+                CoordinatorLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        contentFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
         tabScrollView = SwipePagingScrollView(this).apply { 
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT).apply { setMargins(0,0,0,220) }
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT).apply { setMargins(0, 0, 0, dp(164)) }
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = false 
             onPageSelected = { page ->
@@ -974,11 +1251,14 @@ class MainActivity : AppCompatActivity() {
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(20))
             clipToPadding = false
         }
         homeContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 140, dp(16), dp(96))
+            markSkipMonoTree()
+            setPadding(dp(16), 140, dp(16), dp(24))
         }
 
         val homeHeaderRow = LinearLayout(this).apply {
@@ -1007,42 +1287,48 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
+        homeSearchCardDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(28).toFloat() }
+        homeSearchLeadingChipDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(17).toFloat() }
+        homeSearchArrowChipDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(16).toFloat() }
+
         homeSearchToggleCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(13), dp(16), dp(13))
-            background = getGlassDrawable(currentTheme.isDark)
+            markSkipMonoTree()
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            background = homeSearchCardDrawable
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(10)) }
+            ).apply { setMargins(0, 0, 0, dp(12)) }
+            attachElasticPressFeedback(0.98f)
             setOnClickListener { setHomeSearchExpanded(!isHomeSearchExpanded, focusInput = !isHomeSearchExpanded) }
         }
-        val searchIconTv = TextView(this).apply {
-            text = "⌕"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, dp(10), 0)
-            applyContrastingText(currentTheme.isDark)
+        homeSearchLeadingIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_m3_search)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = homeSearchLeadingChipDrawable
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) }
         }
         txtHomeSearchToggleLabel = TextView(this).apply {
             text = "Buscar canción o descargar playlist..."
             textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            applyContrastingText(currentTheme.isDark)
         }
-        txtHomeSearchToggleArrow = TextView(this).apply {
-            text = "▼"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(currentTheme.accent)
-            setPadding(dp(8), 0, 0, 0)
+        homeSearchArrowIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_m3_expand_more)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = homeSearchArrowChipDrawable
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(8) }
         }
-        homeSearchToggleCard.addView(searchIconTv)
+        homeSearchToggleCard.addView(homeSearchLeadingIcon)
         homeSearchToggleCard.addView(txtHomeSearchToggleLabel)
-        homeSearchToggleCard.addView(txtHomeSearchToggleArrow)
+        homeSearchToggleCard.addView(homeSearchArrowIcon)
 
         homeSearchCollapsibleContainer = FrameLayout(this).apply {
             visibility = View.GONE
@@ -1067,28 +1353,54 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
         }
-        txtPlayingFrom = TextView(this).apply { text = "REPRODUCIENDO"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(0, 0, 0, 16) }
+        playingFromPillDrawable = FrostedGlassDrawable().apply {
+            cornerRadius = dp(999).toFloat()
+        }
+        txtPlayingFrom = TextView(this).apply {
+            text = "REPRODUCIENDO"
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.09f
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+            background = playingFromPillDrawable
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(8)
+            }
+        }
         playerStageModule.addView(txtPlayingFrom)
 
+        val availableStageW = (resources.displayMetrics.widthPixels - dp(28) - dp(28)).coerceAtLeast(dp(220))
+        val maxStageH = ((resources.displayMetrics.heightPixels - statusBarTopInsetPx) * 0.35f).toInt().coerceAtLeast(dp(210))
+        val vinylSize = minOf(dp(282), availableStageW, maxStageH).coerceAtLeast(dp(208))
+        val tvHeight = (vinylSize * 0.84f).toInt().coerceIn(dp(196), dp(244))
+
         mediaStageContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 600).apply {
-                setMargins(0, 0, 0, 16)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                vinylSize
+            ).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(8)
             }
         }
 
         imgVinyl = VinylDiskView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(600, 600, Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(vinylSize, vinylSize, Gravity.CENTER)
             setOnClickListener { toggleVinylTvMode() }
         }
 
         tvContainer = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 520, Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, tvHeight, Gravity.CENTER)
             visibility = View.GONE
             elevation = 12f
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#141414"))
-                cornerRadius = 38f
-                setStroke(4, Color.parseColor("#33FFFFFF"))
+                cornerRadius = dp(22).toFloat()
             }
             clipToOutline = true
             outlineProvider = ViewOutlineProvider.BACKGROUND
@@ -1191,9 +1503,8 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setPadding(36, 18, 36, 18)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC1E1E1E"))
+                setColor(Color.argb(242, 32, 32, 38))
                 cornerRadius = 40f
-                setStroke(2, Color.parseColor("#66FFFFFF"))
             }
             setOnClickListener { triggerClipDownloadFromTv() }
         }
@@ -1308,9 +1619,43 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
         }
-        txtTitle = TextView(this).apply { text = "Selecciona una pista"; textSize = 20f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.START; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT) }
-        txtArtist = TextView(this).apply { text = "Lista de Reproduccion"; textSize = 14f; gravity = Gravity.START; setPadding(0, 5, 0, 20); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT) }
-        wavySeekBar = WavySeekBar(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 50).apply { setMargins(0, 5, 0, 5) } }
+        txtTitle = TextView(this).apply {
+            text = "Selecciona una pista"
+            textSize = 24f
+            typeface = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Typeface.create(Typeface.DEFAULT, 800, false)
+            } else {
+                Typeface.DEFAULT_BOLD
+            }
+            letterSpacing = -0.025f
+            gravity = Gravity.START
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            setHorizontallyScrolling(true)
+            isFocusable = false
+            isSelected = true
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(18))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        txtArtist = TextView(this).apply {
+            text = "Lista de Reproduccion"
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = 0.01f
+            gravity = Gravity.START
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(3), 0, dp(14))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        wavySeekBar = WavySeekBar(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)).apply {
+                setMargins(0, dp(2), 0, dp(2))
+            }
+        }
         wavySeekBar.onProgressChanged = { prog, fromUser ->
             if (fromUser) {
                 val dur = musicService?.getDuration() ?: 0
@@ -1325,8 +1670,25 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        val timeLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT); setPadding(0, 0, 0, 10) }
-        txtCurrentTime = TextView(this).apply { text = "00:00"; textSize = 11f }; txtTotalTime = TextView(this).apply { text = "00:00"; textSize = 11f; gravity = Gravity.END; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+        val timeLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(2), dp(2), dp(2), dp(10))
+        }
+        txtCurrentTime = TextView(this).apply {
+            text = "00:00"
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+        }
+        txtTotalTime = TextView(this).apply {
+            text = "00:00"
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
         timeLayout.addView(txtCurrentTime); timeLayout.addView(txtTotalTime)
         playerSeekModule.addView(txtTitle); playerSeekModule.addView(txtArtist); playerSeekModule.addView(wavySeekBar); playerSeekModule.addView(timeLayout)
 
@@ -1335,32 +1697,95 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
         }
-        val controlsRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 0, 0, 10) }
-        btnPrev = ImageButton(this).apply { setImageResource(android.R.drawable.ic_media_previous); layoutParams = LinearLayout.LayoutParams(130, 130).apply { setMargins(15, 0, 15, 0) }; setOnClickListener { reproducirAnterior() } }
-        btnPlayPause = ImageButton(this).apply { setImageResource(android.R.drawable.ic_media_play); layoutParams = LinearLayout.LayoutParams(160, 150).apply { setMargins(15, 0, 15, 0) }; setOnClickListener { togglePlayPause() } }
-        btnNext = ImageButton(this).apply { setImageResource(android.R.drawable.ic_media_next); layoutParams = LinearLayout.LayoutParams(130, 130).apply { setMargins(15, 0, 15, 0) }; setOnClickListener { reproducirSiguiente() } }
-        controlsRow1.addView(btnPrev); controlsRow1.addView(btnPlayPause); controlsRow1.addView(btnNext)
 
-        val controlsRow2 = FrameLayout(this).apply {
+        // 1. Expressive Button Group: cápsulas frosted asimétricas + Play/Pause con shape morphing
+        val controlsRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(10))
+        }
+        val outerWingRadius = dp(28).toFloat()
+        val innerWingRadius = dp(12).toFloat()
+        prevWingDrawable = FrostedGlassDrawable().apply {
+            cornerRadii = createAsymmetricWingRadii(outerWingRadius, innerWingRadius, isLeftWing = true)
+        }
+        nextWingDrawable = FrostedGlassDrawable().apply {
+            cornerRadii = createAsymmetricWingRadii(outerWingRadius, innerWingRadius, isLeftWing = false)
+        }
+
+        btnPrev = ImageButton(this).apply {
+            contentDescription = "Anterior"
+            setImageResource(R.drawable.ic_m3_prev)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(15), dp(13), dp(13), dp(13))
+            background = prevWingDrawable
+            layoutParams = LinearLayout.LayoutParams(dp(70), dp(54)).apply {
+                marginEnd = dp(6)
+            }
+            attachElasticPressFeedback(pressedScale = 0.91f)
+            setOnClickListener { reproducirAnterior() }
+        }
+        btnPlayPause = ExpressivePlayPauseButton(
+            context = this,
+            pausedRadiusPx = dp(32).toFloat(),
+            playingRadiusPx = dp(18).toFloat(),
+            morphDurationMs = 340L
+        ).apply {
+            contentDescription = "Reproducir o pausar"
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            layoutParams = LinearLayout.LayoutParams(dp(88), dp(64)).apply {
+                setMargins(dp(4), 0, dp(4), 0)
+            }
+            setOnClickListener { togglePlayPause() }
+        }
+        btnNext = ImageButton(this).apply {
+            contentDescription = "Siguiente"
+            setImageResource(R.drawable.ic_m3_next)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(13), dp(13), dp(15), dp(13))
+            background = nextWingDrawable
+            layoutParams = LinearLayout.LayoutParams(dp(70), dp(54)).apply {
+                marginStart = dp(6)
+            }
+            attachElasticPressFeedback(pressedScale = 0.91f)
+            setOnClickListener { reproducirSiguiente() }
+        }
+        controlsRow1.addView(btnPrev)
+        controlsRow1.addView(btnPlayPause)
+        controlsRow1.addView(btnNext)
+
+        // 2. Floating Toolbar frosted glass: Shuffle, Repeat (+ dotLoop), Favorito, Modo TV y Cola
+        toolbarBgDrawable = FrostedGlassDrawable().apply {
+            cornerRadius = dp(26).toFloat()
+        }
+        floatingToolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = toolbarBgDrawable
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setPadding(0, 5, 0, 10)
+            ).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(8))
+            }
         }
-        btnShuffle = Button(this).apply {
-            text = "ALEATORIO"
-            isAllCaps = true
-            textSize = 10.5f
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            setBackgroundColor(Color.TRANSPARENT)
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
+        val pillCorner = dp(22).toFloat()
+        shufflePillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
+        loopPillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
+        tvToolbarPillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
+        queueToolbarPillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
+
+        btnShuffle = ImageButton(this).apply {
+            contentDescription = "Aleatorio"
+            setImageResource(R.drawable.ic_m3_shuffle)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = shufflePillDrawable
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                marginEnd = dp(3)
+            }
+            attachElasticPressFeedback(pressedScale = 0.90f)
             setOnClickListener {
                 if (playlistActual.size > 1) {
                     resetLoopState()
@@ -1375,167 +1800,198 @@ class MainActivity : AppCompatActivity() {
                         currentIndex = 0
                     }
                 }
-
-                val glowColor = ColorUtils.blendARGB(currentTheme.accent, Color.WHITE, 0.35f)
-                val pulseDrawable = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 40f
-                    setColor(ColorUtils.setAlphaComponent(glowColor, 175))
-                    setStroke(3, ColorUtils.setAlphaComponent(Color.WHITE, 210))
-                }
-                btnShuffle.background = pulseDrawable
-                btnShuffle.setShadowLayer(14f, 0f, 0f, glowColor)
-                btnShuffle.animate()
-                    .scaleX(1.08f)
-                    .scaleY(1.08f)
-                    .setDuration(140L)
-                    .withEndAction {
-                        btnShuffle.animate()
-                            .scaleX(1.0f)
-                            .scaleY(1.0f)
-                            .setDuration(260L)
-                            .start()
-                    }
-                    .start()
-
-                ValueAnimator.ofFloat(1f, 0f).apply {
-                    duration = 480L
-                    addUpdateListener { anim ->
-                        val f = anim.animatedValue as Float
-                        pulseDrawable.setColor(ColorUtils.setAlphaComponent(glowColor, (175 * f).toInt()))
-                        pulseDrawable.setStroke(3, ColorUtils.setAlphaComponent(Color.WHITE, (210 * f).toInt()))
-                        btnShuffle.invalidate()
-                    }
-                    addListener(object : android.animation.AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: android.animation.Animator) {
-                            btnShuffle.setBackgroundColor(Color.TRANSPARENT)
-                            btnShuffle.applyContrastingText(currentTheme.isDark)
-                        }
-                    })
-                    start()
-                }
+                triggerShufflePillPulse()
             }
         }
-        btnFavRadial = RadialLikeButton(this).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(104), 120, Gravity.CENTER)
-            onClickAction = { toggleFavCurrentSong() }
-        }
-        val wrapLoop = LinearLayout(this).apply {
+
+        wrapLoop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            gravity = Gravity.CENTER
+            contentDescription = "Repetir"
+            background = loopPillDrawable
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+            attachElasticPressFeedback(pressedScale = 0.90f)
+            setOnClickListener { playerControls.toggleLoop() }
         }
-        btnLoop = Button(this).apply {
-            text = "REPETIR"
-            textSize = 10.5f
-            minWidth = 0
-            minimumWidth = 0
-            setBackgroundColor(Color.TRANSPARENT)
-            setPadding(dp(2), 0, dp(2), 0)
+        btnLoopIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_m3_repeat)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
         }
         dotLoop = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(15, 15).apply { setMargins(5, 0, 0, 0) }
-            background = GradientDrawable().apply { cornerRadius = 15f; setColor(Color.TRANSPARENT) }
+            layoutParams = LinearLayout.LayoutParams(dp(5), dp(5)).apply { marginStart = dp(3) }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(Color.TRANSPARENT)
+            }
         }
-        wrapLoop.addView(btnLoop); wrapLoop.addView(dotLoop)
-        btnLoop.setOnClickListener { playerControls.toggleLoop() }
+        wrapLoop.addView(btnLoopIcon)
+        wrapLoop.addView(dotLoop)
+
+        btnFavRadial = RadialLikeButton(this).apply {
+            isToolbarPillMode = true
+            contentDescription = "Favorito"
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.08f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+            onClickAction = { toggleFavCurrentSong() }
+        }
+
+        btnTvModeToolbar = ImageButton(this).apply {
+            contentDescription = "Modo TV"
+            setImageResource(R.drawable.ic_m3_tv)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = tvToolbarPillDrawable
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+            attachElasticPressFeedback(pressedScale = 0.90f)
+            setOnClickListener { toggleVinylTvMode() }
+        }
 
         btnQueueInPlayer = ImageButton(this).apply {
-            contentDescription = "Cola de reproduccion"
+            contentDescription = "Cola y opciones"
+            setImageResource(R.drawable.ic_m3_queue)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
-                marginStart = dp(4)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = queueToolbarPillDrawable
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                marginStart = dp(3)
             }
-            setImageDrawable(createStackedLinesDrawable(Color.WHITE))
+            attachElasticPressFeedback(pressedScale = 0.90f)
             setOnClickListener {
                 if (::nowPlayingSheet.isInitialized) {
                     nowPlayingSheet.toggleQueue()
                 }
             }
+            setOnLongClickListener {
+                showPlayerOptionsDialog()
+                true
+            }
         }
 
-        val sidesRow = LinearLayout(this).apply {
+        floatingToolbar.addView(btnShuffle)
+        floatingToolbar.addView(wrapLoop)
+        floatingToolbar.addView(btnFavRadial)
+        floatingToolbar.addView(btnTvModeToolbar)
+        floatingToolbar.addView(btnQueueInPlayer)
+
+        addPlaylistPillDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(22).toFloat() }
+        playerOptionsPillDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(22).toFloat() }
+        val secondaryActionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER_VERTICAL
-            )
-        }
-        val leftSlot = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(52)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(4))
             }
-            addView(btnShuffle)
         }
-        val rightSlot = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(52)
-            }
-            addView(wrapLoop)
-            addView(btnQueueInPlayer)
-        }
-        sidesRow.addView(leftSlot)
-        sidesRow.addView(rightSlot)
-
-        controlsRow2.addView(sidesRow)
-        controlsRow2.addView(btnFavRadial)
-
-        btnAddToPlaylist = Button(this).apply { 
-            text = "Agregar canción a Playlist"
+        btnAddToPlaylist = Button(this).apply {
+            text = "Agregar a Playlist"
             isAllCaps = false
-            setOnClickListener { 
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = addPlaylistPillDrawable
+            val addDrawable = getDrawable(R.drawable.ic_m3_playlist_add)?.mutate()?.apply {
+                setBounds(0, 0, dp(18), dp(18))
+            }
+            setCompoundDrawablesRelative(addDrawable, null, null, null)
+            compoundDrawablePadding = dp(8)
+            minHeight = dp(42)
+            minimumHeight = dp(42)
+            setPadding(dp(16), dp(9), dp(16), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                marginEnd = dp(8)
+            }
+            attachElasticPressFeedback(pressedScale = 0.96f)
+            setOnClickListener {
                 if (playlistActual.isNotEmpty() && currentIndex >= 0 && currentIndex < playlistActual.size) {
                     showAddToPlaylistDialog(playlistActual[currentIndex])
                 } else {
                     android.widget.Toast.makeText(this@MainActivity, "Reproduce una canción primero", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 26, 0, 26)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 16, 0, 8) }
         }
-        playerControlsModule.addView(controlsRow1); playerControlsModule.addView(controlsRow2); playerControlsModule.addView(btnAddToPlaylist)
+        btnPlayerOptions = ImageButton(this).apply {
+            contentDescription = "Opciones del reproductor"
+            setImageResource(R.drawable.ic_m3_more)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = playerOptionsPillDrawable
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(42))
+            attachElasticPressFeedback(pressedScale = 0.91f)
+            setOnClickListener { showPlayerOptionsDialog() }
+        }
+        secondaryActionsRow.addView(btnAddToPlaylist)
+        secondaryActionsRow.addView(btnPlayerOptions)
+
+        playerControlsModule.addView(controlsRow1)
+        playerControlsModule.addView(floatingToolbar)
+        playerControlsModule.addView(secondaryActionsRow)
 
         val playerLyricsModule = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
         }
+        lyricsCardDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(24).toFloat() }
         lyricsCardContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(30, 24, 30, 24)
-            background = getGlassDrawable(currentTheme.isDark)
+            markSkipMonoTree()
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = lyricsCardDrawable
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 12, 0, 0) }
+            ).apply { setMargins(0, dp(8), 0, 0) }
         }
 
         val lyricsHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 12)
+            setPadding(0, 0, 0, dp(6))
         }
         txtLyricsHeader = TextView(this).apply {
-            text = "LETRA SINCRONIZADA"
-            textSize = 12f
+            text = "LETRA"
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        fun makeLyricsPillBg(radiusDp: Float = 12f) = FrostedGlassDrawable().apply {
+            cornerRadius = dp(radiusDp.toInt()).toFloat()
+        }
+        btnChangeLyrics = Button(this).apply {
+            text = "Cambiar"
+            isAllCaps = false
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            background = makeLyricsPillBg()
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            }
+            attachElasticPressFeedback(0.93f)
+            setOnClickListener { lyricsController.openManualLyricsSelectorDialog() }
         }
         btnReloadLyrics = Button(this).apply {
             text = "↻"
-            textSize = 13f
-            setBackgroundColor(Color.TRANSPARENT)
+            textSize = 12f
+            background = makeLyricsPillBg()
             minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
-            setPadding(16, 4, 16, 4)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            }
+            attachElasticPressFeedback(0.92f)
             setOnClickListener {
                 val path = playlistActual.getOrNull(currentIndex) ?: return@setOnClickListener
                 loadLyricsForTrack(path, txtTitle.text.toString(), forceRefresh = true)
@@ -1544,62 +2000,146 @@ class MainActivity : AppCompatActivity() {
         btnToggleLyricsExpand = Button(this).apply {
             text = "Expandir"
             isAllCaps = false
-            textSize = 11f
-            setBackgroundColor(Color.TRANSPARENT)
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            background = makeLyricsPillBg()
             minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
-            setPadding(16, 4, 8, 4)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            }
+            attachElasticPressFeedback(0.93f)
             setOnClickListener {
                 isLyricsExpanded = !isLyricsExpanded
                 text = if (isLyricsExpanded) "Compacto" else "Expandir"
-                lyricsScrollView.layoutParams = LinearLayout.LayoutParams(
+                lyricsFrameContainer.layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    if (isLyricsExpanded) 460 else 210
+                    if (isLyricsExpanded) dp(336) else dp(192)
                 )
                 refreshLyricsHighlight(forceScroll = true)
             }
         }
-        val btnOffsetMinus = Button(this).apply {
+        lyricsHeaderRow.addView(txtLyricsHeader)
+        lyricsHeaderRow.addView(btnChangeLyrics)
+        lyricsHeaderRow.addView(btnReloadLyrics)
+        lyricsHeaderRow.addView(btnToggleLyricsExpand)
+
+        val lyricsControlsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        btnOffsetMinus = Button(this).apply {
             text = "-0.5s"
             isAllCaps = false
             textSize = 10f
-            setBackgroundColor(Color.TRANSPARENT)
+            background = makeLyricsPillBg()
             minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
-            setPadding(10, 4, 10, 4)
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+            attachElasticPressFeedback(0.92f)
             setOnClickListener { adjustLyricOffset(-500L) }
         }
-        val btnOffsetPlus = Button(this).apply {
+        btnOffsetReset = Button(this).apply {
+            text = "0.0s"
+            isAllCaps = false
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            fontFeatureSettings = "tnum"
+            background = makeLyricsPillBg()
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            }
+            attachElasticPressFeedback(0.92f)
+            setOnClickListener { lyricsController.resetLyricOffset() }
+        }
+        btnOffsetPlus = Button(this).apply {
             text = "+0.5s"
             isAllCaps = false
             textSize = 10f
-            setBackgroundColor(Color.TRANSPARENT)
+            background = makeLyricsPillBg()
             minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
-            setPadding(10, 4, 10, 4)
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            }
+            attachElasticPressFeedback(0.92f)
             setOnClickListener { adjustLyricOffset(500L) }
         }
-        lyricsHeaderRow.addView(txtLyricsHeader)
-        lyricsHeaderRow.addView(btnOffsetMinus)
-        lyricsHeaderRow.addView(btnOffsetPlus)
-        lyricsHeaderRow.addView(btnReloadLyrics)
-        lyricsHeaderRow.addView(btnToggleLyricsExpand)
+        txtLyricsSourceBadge = TextView(this).apply {
+            text = ""
+            textSize = 10f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        btnLyricsCopy = Button(this).apply {
+            text = "Copiar"
+            isAllCaps = false
+            textSize = 10f
+            background = makeLyricsPillBg()
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            attachElasticPressFeedback(0.92f)
+            setOnClickListener { lyricsController.copyFullLyricsToClipboard() }
+        }
+        lyricsControlsRow.addView(btnOffsetMinus)
+        lyricsControlsRow.addView(btnOffsetReset)
+        lyricsControlsRow.addView(btnOffsetPlus)
+        lyricsControlsRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 0, 1f) })
+        lyricsControlsRow.addView(txtLyricsSourceBadge)
+        lyricsControlsRow.addView(btnLyricsCopy)
 
         lyricsLinesContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(8, 12, 8, 12)
+            setPadding(dp(4), dp(6), dp(4), dp(36))
         }
-        lyricsScrollView = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 210)
+        lyricsScrollView = object : ScrollView(this) {
+            override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                lyricsController.noteManualDragTouch(ev.actionMasked)
+                return super.onInterceptTouchEvent(ev)
+            }
+
+            override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                lyricsController.noteManualDragTouch(ev.actionMasked)
+                return super.onTouchEvent(ev)
+            }
+        }.apply {
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
-            setOnTouchListener { v, ev ->
-                v.parent?.requestDisallowInterceptTouchEvent(true)
-                false
-            }
+            lyricsController.attachScrollInteraction(this)
             addView(lyricsLinesContainer)
+        }
+        btnResyncBg = FrostedGlassDrawable().apply { cornerRadius = dp(18).toFloat() }
+        btnResyncLyrics = TextView(this).apply {
+            text = "Volver a sincronizar"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            background = btnResyncBg
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = dp(6) }
+            attachElasticPressFeedback(0.93f)
+            setOnClickListener { lyricsController.resumeAutoSync() }
+        }
+        lyricsFrameContainer = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(192))
+            addView(lyricsScrollView)
+            addView(btnResyncLyrics)
         }
 
         lyricsCardContainer.addView(lyricsHeaderRow)
-        lyricsCardContainer.addView(lyricsScrollView)
+        lyricsCardContainer.addView(lyricsControlsRow)
+        lyricsCardContainer.addView(lyricsFrameContainer)
         playerLyricsModule.addView(lyricsCardContainer)
 
         val divider = View(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2).apply { setMargins(0, 40, 0, 20) }; setBackgroundColor(Color.parseColor("#33888888")) }
@@ -1619,25 +2159,122 @@ class MainActivity : AppCompatActivity() {
         playerLyricsModule.addView(divider); playerLyricsModule.addView(txtFypHeader); playerLyricsModule.addView(fypContainer)
         
         // --- PLAYLIST ---
-        sectionPlaylist = LinearLayout(this).apply { layoutParams = lpPage; orientation = LinearLayout.VERTICAL; setPadding(40, 140, 40, 20) }
-        searchInput = EditText(this).apply {
-            hint = "Buscar canción..."
-            setSingleLine(); setPadding(40, 40, 40, 40)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 20) }
+        sectionPlaylist = LinearLayout(this).apply {
+            layoutParams = lpPage
+            orientation = LinearLayout.VERTICAL
+            markSkipMonoTree()
+            setPadding(dp(16), dp(56), dp(16), dp(12))
+        }
+        val plSearchBar = M3ExpressiveSearchBar(
+            context = this,
+            dp = ::dp,
+            hintText = "Buscar canción local..."
+        )
+        playlistSearchBar = plSearchBar
+        searchInput = plSearchBar.input.apply {
             addTextChangedListener(searchController.localSearchWatcher())
         }
-        sectionPlaylist.addView(searchInput)
+        sectionPlaylist.addView(plSearchBar.root, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(14) })
+
         playlistFoldersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT) }
-        scrollFoldersView = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT); clipToPadding = false; setPadding(0, 0, 0, dp(90)); addView(playlistFoldersContainer) }
+        scrollFoldersView = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(20))
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(24))
+            addView(playlistFoldersContainer)
+        }
         playlistSongsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        val topBarFolder = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, 20) }
-        txtFolderTitle = TextView(this).apply { text = "Carpeta"; textSize = 20f; typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
-        btnBackFolder = Button(this).apply { text = "ATRAS"; setBackgroundColor(Color.TRANSPARENT); setOnClickListener { searchInput.text.clear(); playlistSongsContainer.visibility = View.GONE; scrollFoldersView.visibility = View.VISIBLE; btnSelectMode.visibility = View.GONE; btnDeleteSelected.visibility = View.GONE; if (::selectionActionsScroll.isInitialized) selectionActionsScroll.visibility = View.GONE } }
-        btnSelectMode = Button(this).apply { text = "SELECCIONAR"; setBackgroundColor(Color.TRANSPARENT); setPadding(10,0,10,0); visibility = View.GONE }
-        btnDeleteSelected = ImageButton(this).apply { setImageResource(android.R.drawable.ic_menu_delete); setPadding(28, 18, 28, 18); visibility = View.GONE; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 12, 0) } }
-        btnSelectAll = Button(this).apply { text = "Sel. todo"; isAllCaps = false; textSize = 12f; setPadding(26, 12, 26, 12); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 12, 0) } }
-        btnAddSelectedToPlaylist = Button(this).apply { text = "+ Playlist"; isAllCaps = false; textSize = 12f; setPadding(26, 12, 26, 12); visibility = View.GONE; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 12, 0) } }
-        btnRenameSelected = Button(this).apply { text = "Renombrar"; isAllCaps = false; textSize = 12f; setPadding(26, 12, 26, 12); visibility = View.GONE; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 12, 0) } }
+        val topBarFolder = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(12)) }
+        txtFolderTitle = TextView(this).apply {
+            text = "Carpeta"
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = -0.015f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(10), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        btnBackFolder = Button(this).apply {
+            text = "Atrás"
+            isAllCaps = false
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            val backIcon = getDrawable(R.drawable.ic_m3_back)?.mutate()?.apply {
+                setBounds(0, 0, dp(16), dp(16))
+            }
+            setCompoundDrawablesRelative(backIcon, null, null, null)
+            compoundDrawablePadding = dp(5)
+            setPadding(dp(12), dp(8), dp(14), dp(8))
+            attachElasticPressFeedback(0.92f)
+            setOnClickListener {
+                searchInput.text.clear()
+                playlistSongsContainer.visibility = View.GONE
+                scrollFoldersView.visibility = View.VISIBLE
+                btnSelectMode.visibility = View.GONE
+                btnDeleteSelected.visibility = View.GONE
+                if (::selectionActionsScroll.isInitialized) selectionActionsScroll.visibility = View.GONE
+            }
+        }
+        btnSelectMode = Button(this).apply {
+            text = "Seleccionar"
+            isAllCaps = false
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            attachElasticPressFeedback(0.92f)
+            visibility = View.GONE
+        }
+        btnDeleteSelected = ImageButton(this).apply {
+            contentDescription = "Eliminar seleccionadas"
+            setImageResource(R.drawable.ic_m3_delete)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            visibility = View.GONE
+            attachElasticPressFeedback(0.90f)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(36)).apply { setMargins(0, 0, dp(6), 0) }
+        }
+        btnSelectAll = Button(this).apply {
+            text = "Sel. todo"
+            isAllCaps = false
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            minHeight = 0; minimumHeight = 0
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            attachElasticPressFeedback(0.92f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, dp(8), 0) }
+        }
+        btnAddSelectedToPlaylist = Button(this).apply {
+            text = "+ Playlist"
+            isAllCaps = false
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            minHeight = 0; minimumHeight = 0
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            visibility = View.GONE
+            attachElasticPressFeedback(0.92f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, dp(8), 0) }
+        }
+        btnRenameSelected = Button(this).apply {
+            text = "Renombrar"
+            isAllCaps = false
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            minHeight = 0; minimumHeight = 0
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            visibility = View.GONE
+            attachElasticPressFeedback(0.92f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, dp(8), 0) }
+        }
 
         selectionActionsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1651,15 +2288,46 @@ class MainActivity : AppCompatActivity() {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 16) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(10)) }
             addView(selectionActionsBar)
         }
 
-        btnCrearPlaylist = Button(this).apply { text = "Crear Carpeta"; setOnClickListener { mostrarDialogoCrear() }; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 20) } }
-        txtFoldersHeader = TextView(this).apply { text = "Carpetas Existentes"; textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 10, 0, 20) }
+        btnCrearPlaylist = Button(this).apply {
+            text = "Crear Carpeta"
+            isAllCaps = false
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            val addFolderIcon = getDrawable(R.drawable.ic_m3_playlist_add)?.mutate()?.apply {
+                setBounds(0, 0, dp(18), dp(18))
+            }
+            setCompoundDrawablesRelative(addFolderIcon, null, null, null)
+            compoundDrawablePadding = dp(8)
+            minHeight = dp(46); minimumHeight = dp(46)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            attachElasticPressFeedback(0.96f)
+            setOnClickListener { mostrarDialogoCrear() }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(14)) }
+        }
+        txtFoldersHeader = TextView(this).apply {
+            text = "CARPETAS EXISTENTES"
+            textSize = 11.5f
+            letterSpacing = 0.11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(2), dp(4), dp(10))
+        }
         topBarFolder.addView(btnBackFolder); topBarFolder.addView(txtFolderTitle); topBarFolder.addView(btnSelectMode)
         songsListVerticalContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        playlistSongsContainer.addView(topBarFolder); playlistSongsContainer.addView(selectionActionsScroll); playlistSongsContainer.addView(ScrollView(this).apply { clipToPadding = false; setPadding(0, 0, 0, dp(90)); addView(songsListVerticalContainer) })
+        playlistSongsContainer.addView(topBarFolder)
+        playlistSongsContainer.addView(selectionActionsScroll)
+        playlistSongsContainer.addView(ScrollView(this).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(20))
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(24))
+            addView(songsListVerticalContainer)
+        })
         sectionPlaylist.addView(scrollFoldersView); sectionPlaylist.addView(playlistSongsContainer)
 
         // --- COLA ---
@@ -1676,7 +2344,7 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.WRAP_CONTENT
         )
         val searchViews = searchController.buildSearchView(inlineSearchLp)
-        sectionSearch = searchViews.root.apply { background = getGlassDrawable(currentTheme.isDark) }
+        sectionSearch = searchViews.root
         txtSearchHeader = searchViews.header
         inputYtSearch = searchViews.inputYtSearch
         btnDoSearch = searchViews.btnDoSearch
@@ -1688,6 +2356,7 @@ class MainActivity : AppCompatActivity() {
         // --- AJUSTES ---
         val sViews = settingsController.buildSettingsView(lpPage)
         sectionSettings = sViews.root
+        settingsContent = sViews.contentContainer
         txtSettingsHeader = sViews.txtSettingsHeader
         btnCambiarTema = sViews.btnCambiarTema
         switchCrossfade = sViews.switchCrossfade
@@ -1697,41 +2366,109 @@ class MainActivity : AppCompatActivity() {
         pagesContainer.addView(sectionHome); pagesContainer.addView(sectionPlaylist); pagesContainer.addView(sectionSettings)
         tabScrollView.addView(pagesContainer); contentFrame.addView(tabScrollView)
 
-        // --- MENÚ INFERIOR ---
-        bottomNavGlass = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; elevation = 20f; gravity = Gravity.CENTER; layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 120).apply { gravity = Gravity.BOTTOM; setMargins(30, 0, 30, 80) } }
-        btnHomeNav = Button(this).apply { text = "INICIO"; textSize = 11f; maxLines = 1; background = null; setOnClickListener { closeArtistChannelOverlay(); cambiarPestana(0) } }
-        btnPlaylistsNav = Button(this).apply { text = "PLAYLIST"; textSize = 11f; maxLines = 1; background = null; setOnClickListener { closeArtistChannelOverlay(); cambiarPestana(1) } }
-        btnSettingsNav = Button(this).apply { text = "AJUSTES"; textSize = 11f; maxLines = 1; background = null; setOnClickListener { closeArtistChannelOverlay(); cambiarPestana(2) } }
-        bottomNavGlass.addView(btnHomeNav, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        bottomNavGlass.addView(btnPlaylistsNav, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        bottomNavGlass.addView(btnSettingsNav, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        // --- MENÚ INFERIOR (CÁPSULA FROSTED GLASS M3 EXPRESSIVE) ---
+        bottomNavDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(31).toFloat() }
+        bottomNavGlass = LinearLayout(this).apply {
+            tag = "SKIP_MONO_TREE"
+            orientation = LinearLayout.HORIZONTAL
+            elevation = 20f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                outlineAmbientShadowColor = Color.TRANSPARENT
+                outlineSpotShadowColor = Color.TRANSPARENT
+            }
+            gravity = Gravity.CENTER
+            background = bottomNavDrawable
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(62)).apply {
+                gravity = Gravity.BOTTOM
+                setMargins(dp(14), 0, dp(14), dp(22))
+            }
+        }
+        val navPillCorner = dp(26).toFloat()
+        navPillDrawables = List(3) { GradientDrawable().apply { cornerRadius = navPillCorner } }
+        btnHomeNav = Button(this).apply {
+            text = "INICIO"
+            textSize = 11.5f
+            maxLines = 1
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            background = navPillDrawables[0]
+            attachElasticPressFeedback(pressedScale = 0.94f)
+            setOnClickListener { closeArtistChannelOverlay(); cambiarPestana(0) }
+        }
+        btnPlaylistsNav = Button(this).apply {
+            text = "PLAYLIST"
+            textSize = 11.5f
+            maxLines = 1
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            background = navPillDrawables[1]
+            attachElasticPressFeedback(pressedScale = 0.94f)
+            setOnClickListener { closeArtistChannelOverlay(); cambiarPestana(1) }
+        }
+        btnSettingsNav = Button(this).apply {
+            text = "AJUSTES"
+            textSize = 11.5f
+            maxLines = 1
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            background = navPillDrawables[2]
+            attachElasticPressFeedback(pressedScale = 0.94f)
+            setOnClickListener { closeArtistChannelOverlay(); cambiarPestana(2) }
+        }
+        val navBtnLp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+            setMargins(dp(2), 0, dp(2), 0)
+        }
+        bottomNavGlass.addView(btnHomeNav, navBtnLp)
+        bottomNavGlass.addView(btnPlaylistsNav, LinearLayout.LayoutParams(navBtnLp))
+        bottomNavGlass.addView(btnSettingsNav, LinearLayout.LayoutParams(navBtnLp))
         contentFrame.addView(bottomNavGlass)
 
-        // --- MINI REPRODUCTOR DESLIZABLE A PANTALLA COMPLETA ---
+        // --- MINI REPRODUCTOR DESLIZABLE A TARJETA FLOTANTE ---
         sectionQueue.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         )
         sectionQueue.setPadding(
-            sectionQueue.paddingLeft,
-            dp(8),
-            sectionQueue.paddingRight,
-            dp(16)
+            dp(14),
+            dp(4),
+            dp(14),
+            dp(12)
         )
         recyclerViewQueue.setPadding(
-            recyclerViewQueue.paddingLeft,
-            recyclerViewQueue.paddingTop,
-            recyclerViewQueue.paddingRight,
-            dp(24)
+            0,
+            0,
+            0,
+            dp(16)
         )
+
+        sheetBackdropScrim = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            elevation = 24f
+            alpha = 0f
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        contentFrame.addView(sheetBackdropScrim)
 
         nowPlayingSheet = NowPlayingSheetLayout(this, ::dp).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             elevation = 26f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                outlineAmbientShadowColor = Color.TRANSPARENT
+                outlineSpotShadowColor = Color.TRANSPARENT
+            }
             isClickable = true
-            topInsetPx = statusBarTopInsetPx
-            expandedRoot.setPadding(0, statusBarTopInsetPx, 0, 0)
-            miniCoverView.setBackgroundColor(Color.parseColor("#2A2A34"))
+            topInsetPx = statusBarTopInsetPx + dp(8)
+            expandedRoot.setPadding(0, dp(8), 0, 0)
+            miniCoverView.setBackgroundColor(Color.argb(40, 255, 255, 255))
             mountPlayerModules(
                 stageView = playerStageModule,
                 seekBarContainer = playerSeekModule,
@@ -1750,21 +2487,30 @@ class MainActivity : AppCompatActivity() {
             miniNextBtn.setOnClickListener { reproducirSiguiente() }
             onSlideProgressChanged = { progress ->
                 currentSheetSlideProgress = progress
-                val behindAlpha = (1f - progress * 1.45f).coerceIn(0f, 1f)
+                val behindAlpha = (1f - progress * 2.5f).coerceIn(0f, 1f)
                 tabScrollView.alpha = behindAlpha
-                if (artistChannelOverlay == null) { tabScrollView.visibility = if (progress > 0.88f) View.INVISIBLE else View.VISIBLE }
+                if (artistChannelOverlay == null) { tabScrollView.visibility = if (progress > 0.45f) View.INVISIBLE else View.VISIBLE }
                 artistChannelOverlay?.let { ov ->
                     ov.alpha = behindAlpha
-                    ov.visibility = if (progress > 0.88f) View.INVISIBLE else View.VISIBLE
+                    ov.visibility = if (progress > 0.45f) View.INVISIBLE else View.VISIBLE
+                }
+                if (::sheetBackdropScrim.isInitialized) {
+                    sheetBackdropScrim.visibility = if (progress <= 0.01f) View.GONE else View.VISIBLE
+                    sheetBackdropScrim.alpha = progress
                 }
                 if (!isTvFullscreen) {
                     bottomNavGlass.alpha = (1f - progress * 2.4f).coerceIn(0f, 1f)
                     bottomNavGlass.visibility = if (progress > 0.45f) View.GONE else View.VISIBLE
                 }
                 applyNowPlayingSheetSurface(currentTheme, progress)
+                if (progress > 0.5f) lyricsController.updateSyncLoopState()
             }
             onStateChanged = { newState ->
                 if (newState == NowPlayingSheetLayout.SheetState.COLLAPSED) {
+                    if (::sheetBackdropScrim.isInitialized) {
+                        sheetBackdropScrim.alpha = 0f
+                        sheetBackdropScrim.visibility = View.GONE
+                    }
                     if (artistChannelOverlay == null) {
                         tabScrollView.alpha = 1f
                         tabScrollView.visibility = View.VISIBLE
@@ -1778,19 +2524,91 @@ class MainActivity : AppCompatActivity() {
                         bottomNavGlass.visibility = View.VISIBLE
                     }
                     refreshHomeStatsOnly()
+                    lyricsController.updateSyncLoopState()
                 } else if (newState == NowPlayingSheetLayout.SheetState.EXPANDED) {
                     if (hasPendingFullUiSync) {
                         updateUIColors(currentTheme)
                     }
+                    if (::txtTitle.isInitialized) {
+                        txtTitle.isSelected = true
+                    }
                     refreshLyricsHighlight(forceScroll = false)
+                    lyricsController.updateSyncLoopState()
                 }
             }
         }
         contentFrame.addView(nowPlayingSheet)
 
+        downloadBannerDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(24).toFloat() }
+        downloadProgressBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            markSkipMonoTree()
+            setPadding(dp(16), dp(10), dp(16), dp(6))
+            background = downloadBannerDrawable
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(14), statusBarTopInsetPx + dp(6), dp(14), dp(6))
+            }
+        }
+        val dlHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(2)) }
+        }
+        txtDownloadProgressStatus = TextView(this).apply {
+            text = "Preparando..."
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            applyContrastingText(currentTheme.isDark)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        txtDownloadProgressFolder = TextView(this).apply {
+            text = ""
+            textSize = 11f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(neutralSecondaryInk(currentTheme, 0.74f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+        }
+        txtDownloadProgressPercent = TextView(this).apply {
+            text = "0%"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            visibility = View.GONE
+            applyContrastingText(currentTheme.isDark)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) }
+        }
+        dlHeaderRow.addView(txtDownloadProgressStatus)
+        dlHeaderRow.addView(txtDownloadProgressFolder)
+        dlHeaderRow.addView(txtDownloadProgressPercent)
+
+        wavyDownloadBar = WavyDownloadProgressView(this).apply {
+            setColors(currentTheme.accentLight, currentTheme.accent, currentTheme.accentDark)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(22)
+            )
+        }
+        downloadProgressBanner.addView(dlHeaderRow)
+        downloadProgressBanner.addView(wavyDownloadBar)
+
         contentFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (contentFrame.height > 0 && bottomNavGlass.top > 0) {
-                val navReserve = (contentFrame.height - bottomNavGlass.top).coerceAtLeast(180)
+                val navReserve = (contentFrame.height - bottomNavGlass.top).coerceAtLeast(dp(84))
                 if (nowPlayingSheet.bottomNavHeightPx != navReserve) {
                     nowPlayingSheet.bottomNavHeightPx = navReserve
                     nowPlayingSheet.requestLayout()
@@ -1798,13 +2616,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        mainLayout.addView(contentFrame)
+        contentColumn.addView(downloadProgressBanner)
+        contentColumn.addView(contentFrame)
+        mainLayout.addView(contentColumn)
         refreshHomeSections()
     }
 
     private val tvController by lazy {
         TvOverlayController(
-            updateNowPlayingSheetModeButton = {},
+            updateNowPlayingSheetModeButton = { t -> updateTvToolbarButton(t) },
             activity = this,
             scope = lifecycleScope,
             handler = handler,
@@ -1930,9 +2750,106 @@ class MainActivity : AppCompatActivity() {
 
     private fun actualizarNavActivo(activePage: Int) {
         if (!::btnHomeNav.isInitialized) return
+        val t = currentTheme
         val navButtons = listOf(btnHomeNav, btnPlaylistsNav, btnSettingsNav)
+        val activeBg = neutralInvertedBg(t)
+        val activeFg = neutralInvertedInk(t)
+        val inactiveFg = neutralSecondaryInk(t, 0.74f)
         navButtons.forEachIndexed { idx, btn ->
-            btn.alpha = if (idx == activePage) 1.0f else 0.55f
+            val selected = idx == activePage
+            navPillDrawables.getOrNull(idx)?.setColor(if (selected) activeBg else Color.TRANSPARENT)
+            btn.setTextColor(if (selected) activeFg else inactiveFg)
+            btn.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            btn.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            btn.alpha = 1f
+            btn.invalidate()
+        }
+    }
+
+    private fun triggerShufflePillPulse() {
+        if (!::btnShuffle.isInitialized) return
+        val pill = shufflePillDrawable ?: return
+        shufflePulseAnimator?.cancel()
+        isShufflePulseActive = true
+
+        val t = currentTheme
+        val activeFill = neutralInvertedBg(t)
+        val activeIcon = neutralInvertedInk(t)
+
+        pill.setColor(activeFill)
+        btnShuffle.setColorFilter(activeIcon)
+        btnShuffle.animate()
+            .scaleX(1.08f)
+            .scaleY(1.08f)
+            .setDuration(130L)
+            .withEndAction {
+                btnShuffle.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(240L)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2.0f))
+                    .start()
+            }
+            .start()
+
+        shufflePulseAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
+            startDelay = 160L
+            duration = 460L
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val currentT = currentTheme
+                pill.setColor(ColorUtils.setAlphaComponent(neutralInvertedBg(currentT), (255 * f).toInt().coerceIn(0, 255)))
+                btnShuffle.invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    isShufflePulseActive = false
+                    pill.setColor(Color.TRANSPARENT)
+                    val endRest = ColorUtils.setAlphaComponent(neutralPrimaryInk(currentTheme), 224)
+                    btnShuffle.setColorFilter(endRest)
+                }
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    isShufflePulseActive = false
+                }
+            })
+            start()
+        }
+    }
+
+    private fun showPlayerOptionsDialog() {
+        val options = mutableListOf(
+            "Agregar canción a Playlist",
+            "Editar carátula de pista",
+            "Cambiar o buscar letra",
+            if (::nowPlayingSheet.isInitialized && nowPlayingSheet.isQueueVisible) "Volver al reproductor" else "Abrir cola de reproducción"
+        )
+        if (isTvMode && ::tvCrtOverlay.isInitialized) {
+            options.add(tvCrtOverlay.mode.label)
+        }
+        showM3ExpressiveItemsDialog(
+            activity = this,
+            t = currentTheme,
+            dp = ::dp,
+            title = "Opciones de reproducción",
+            items = options,
+            negativeText = "Cerrar"
+        ) { which ->
+            when (which) {
+                0 -> {
+                    if (playlistActual.isNotEmpty() && currentIndex in playlistActual.indices) {
+                        showAddToPlaylistDialog(playlistActual[currentIndex])
+                    } else {
+                        Toast.makeText(this, "Reproduce una canción primero", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                1 -> handleEditCurrentTrackCoverClick()
+                2 -> lyricsController.openManualLyricsSelectorDialog()
+                3 -> if (::nowPlayingSheet.isInitialized) nowPlayingSheet.toggleQueue()
+                4 -> if (isTvMode && ::tvCrtOverlay.isInitialized) {
+                    val nextMode = tvCrtOverlay.cycleMode()
+                    Toast.makeText(this, nextMode.label, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -1949,7 +2866,7 @@ class MainActivity : AppCompatActivity() {
                 .translationY(0f)
                 .setDuration(190L)
                 .start()
-            txtHomeSearchToggleArrow.text = "▲"
+            homeSearchArrowIcon.animate().rotation(180f).setDuration(200L).start()
             txtHomeSearchToggleLabel.text = "Cerrar búsqueda"
             if (focusInput && ::inputYtSearch.isInitialized) {
                 inputYtSearch.requestFocus()
@@ -1959,7 +2876,7 @@ class MainActivity : AppCompatActivity() {
             }
         } else {
             homeSearchCollapsibleContainer.visibility = View.GONE
-            txtHomeSearchToggleArrow.text = "▼"
+            homeSearchArrowIcon.animate().rotation(0f).setDuration(200L).start()
             val pending = lastPendingDownloadsCount
             txtHomeSearchToggleLabel.text = if (pending > 0) {
                 "Buscar o descargar... ($pending en cola)"
@@ -1971,6 +2888,7 @@ class MainActivity : AppCompatActivity() {
                 inputYtSearch.clearFocus()
             }
         }
+        updateHomeSearchTheme(currentTheme)
     }
 
     private fun startRealtimeVideoThemeForCurrentTrack(tv: TextureView?) {
@@ -2056,14 +2974,26 @@ class MainActivity : AppCompatActivity() {
             positionMs = { musicService?.getCurrentPosition() ?: 0 },
             seekTo = { ms -> musicService?.seekTo(ms) },
             onSeekUi = { ms ->
-                txtCurrentTime.text = String.format("%d:%02d", ms / 60000, (ms / 1000) % 60)
-                wavySeekBar.progress = ms.toFloat()
+                txtCurrentTime.text = formatTime(ms)
+                val dur = musicService?.getDuration() ?: 0
+                if (dur > 0) {
+                    wavySeekBar.progress = (ms.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                }
             },
             seekVideo = { ms -> videoMediaPlayer?.let { seekVideoSafely(it, ms, startAfterSeek = false) } },
             theme = { currentTheme },
             isTvMode = { isTvMode },
             isVideoPrepared = { isVideoPrepared },
-            isTvLyricsEnabled = { isTvLyricsEnabled }
+            isTvLyricsEnabled = { isTvLyricsEnabled },
+            audioDurationMs = { musicService?.getDuration() ?: 0 },
+            isSheetExpanded = {
+                ::nowPlayingSheet.isInitialized &&
+                    (nowPlayingSheet.state == NowPlayingSheetLayout.SheetState.EXPANDED || currentSheetSlideProgress > 0.5f)
+            },
+            isPlaying = { musicService?.isPlaying() == true },
+            txtLyricsSourceBadge = { if (::txtLyricsSourceBadge.isInitialized) txtLyricsSourceBadge else null },
+            btnOffsetReset = { if (::btnOffsetReset.isInitialized) btnOffsetReset else null },
+            btnResyncPill = { if (::btnResyncLyrics.isInitialized) btnResyncLyrics else null }
         )
     }
 
@@ -2112,6 +3042,8 @@ class MainActivity : AppCompatActivity() {
         flushPendingListenTime()
         lastListenTickRealtimeMs = 0L
         super.onDestroy()
+        shufflePulseAnimator?.cancel()
+        liveThemeAnimator?.cancel()
         stopAudioVisualizer()
         lyricsController.cancel()
         releaseVideoPlayer()
@@ -2120,15 +3052,54 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacksAndMessages(null)
     }
 
-    private fun findWaveFillView(view: android.view.View): WaveFillView? {
-        if (view is WaveFillView) return view
-        if (view is android.view.ViewGroup) {
-            for (i in 0 until view.childCount) {
-                val found = findWaveFillView(view.getChildAt(i))
-                if (found != null) return found
+    private fun applyDownloadBannerTheme(t: ThemeColors, polarityChanged: Boolean) {
+        if (!::downloadProgressBanner.isInitialized) return
+        downloadBannerDrawable?.apply {
+            cornerRadius = dp(24).toFloat()
+            setColor(expressiveMiniSurfaceFill(t))
+            setStroke(0, Color.TRANSPARENT)
+        }
+        val primaryInk = neutralPrimaryInk(t)
+        val secondaryInk = neutralSecondaryInk(t, 0.74f)
+        txtDownloadProgressStatus.setTextColor(primaryInk)
+        txtDownloadProgressStatus.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        txtDownloadProgressFolder.setTextColor(secondaryInk)
+        txtDownloadProgressFolder.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        txtDownloadProgressPercent.setTextColor(primaryInk)
+        txtDownloadProgressPercent.fontFeatureSettings = "tnum"
+        txtDownloadProgressPercent.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        val barThumb = if (t.isDark) ColorUtils.blendARGB(t.accent, Color.WHITE, 0.22f) else t.accentDark
+        wavyDownloadBar.setColors(t.accentLight, t.accent, barThumb)
+    }
+
+    private fun applyTopBannerContentSpacing(bannerVisible: Boolean) {
+        if (::downloadProgressBanner.isInitialized) {
+            (downloadProgressBanner.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                val expectedTop = statusBarTopInsetPx + dp(6)
+                if (lp.topMargin != expectedTop) {
+                    lp.topMargin = expectedTop
+                    downloadProgressBanner.layoutParams = lp
+                }
             }
         }
-        return null
+        val topPadForTab = if (bannerVisible) dp(10) else (statusBarTopInsetPx + dp(18)).coerceAtLeast(dp(56))
+        if (::homeContent.isInitialized && homeContent.paddingTop != topPadForTab) {
+            homeContent.setPadding(homeContent.paddingLeft, topPadForTab, homeContent.paddingRight, homeContent.paddingBottom)
+        }
+        if (::sectionPlaylist.isInitialized && sectionPlaylist.paddingTop != topPadForTab) {
+            sectionPlaylist.setPadding(sectionPlaylist.paddingLeft, topPadForTab, sectionPlaylist.paddingRight, sectionPlaylist.paddingBottom)
+        }
+        if (::settingsContent.isInitialized && settingsContent.paddingTop != topPadForTab) {
+            settingsContent.setPadding(settingsContent.paddingLeft, topPadForTab, settingsContent.paddingRight, settingsContent.paddingBottom)
+        }
+        if (::nowPlayingSheet.isInitialized) {
+            val sheetTop = if (bannerVisible) dp(6) else (statusBarTopInsetPx + dp(8))
+            nowPlayingSheet.topInsetPx = sheetTop
+            nowPlayingSheet.expandedRoot.setPadding(0, dp(8), 0, 0)
+            nowPlayingSheet.requestLayout()
+        }
+        artistChannelOverlay?.setPadding(0, 0, 0, 0)
+        artistChannelControllerInstance?.updateTopInset(if (bannerVisible) dp(6) else statusBarTopInsetPx)
     }
 
     private fun aplicarMargenBarraNavegacionInferior() {
@@ -2145,11 +3116,7 @@ class MainActivity : AppCompatActivity() {
                 ).top
                 if (topInset > 0) {
                     statusBarTopInsetPx = topInset
-                    if (::nowPlayingSheet.isInitialized) {
-                        nowPlayingSheet.topInsetPx = topInset
-                        nowPlayingSheet.expandedRoot.setPadding(0, topInset, 0, 0)
-                    }
-                    artistChannelOverlay?.setPadding(0, topInset, 0, 0)
+                    applyTopBannerContentSpacing(isDownloadBannerVisible)
                 }
                 v.setPadding(baseLeft, baseTop, baseRight, baseBottom + navBottom)
                 insets
@@ -2162,17 +3129,21 @@ class MainActivity : AppCompatActivity() {
                 val topInset = insets.systemWindowInsetTop
                 if (topInset > 0) {
                     statusBarTopInsetPx = topInset
-                    if (::nowPlayingSheet.isInitialized) {
-                        nowPlayingSheet.topInsetPx = topInset
-                        nowPlayingSheet.expandedRoot.setPadding(0, topInset, 0, 0)
-                    }
-                    artistChannelOverlay?.setPadding(0, topInset, 0, 0)
+                    applyTopBannerContentSpacing(isDownloadBannerVisible)
                 }
                 v.setPadding(baseLeft, baseTop, baseRight, baseBottom + navBottom)
                 insets
             }
             rootView.requestApplyInsets()
         }
+    }
+
+    private fun applySystemBarsPolarity(isDark: Boolean) {
+        try {
+            val ctrl = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            ctrl.isAppearanceLightStatusBars = !isDark
+            ctrl.isAppearanceLightNavigationBars = !isDark
+        } catch (_: Exception) {}
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -2192,86 +3163,72 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateNowPlayingSheetTheme(t: ThemeColors) {
         if (!::nowPlayingSheet.isInitialized) return
+        val primaryInk = neutralPrimaryInk(t)
+        val secondaryInk = neutralSecondaryInk(t, 0.74f)
+        if (::sheetBackdropScrim.isInitialized) {
+            sheetBackdropScrim.setBackgroundColor(
+                if (t.isDark) Color.argb(172, 0, 0, 0) else Color.argb(136, 0, 0, 0)
+            )
+        }
         applyNowPlayingSheetSurface(t, currentSheetSlideProgress)
-        val secondaryTint = ColorUtils.setAlphaComponent(t.textSecondary, 185)
-        val iconTint = if (t.isDark) Color.WHITE else Color.BLACK
-        nowPlayingSheet.miniTitleView.setTextColor(t.textPrimary)
-        nowPlayingSheet.miniArtistView.setTextColor(secondaryTint)
-        nowPlayingSheet.miniPlayPauseBtn.setColorFilter(iconTint)
-        nowPlayingSheet.miniNextBtn.setColorFilter(iconTint)
-        nowPlayingSheet.miniProgressBar.progressTintList = ColorStateList.valueOf(t.accent)
-        nowPlayingSheet.miniProgressBar.progressBackgroundTintList = ColorStateList.valueOf(t.accentLight)
-        nowPlayingSheet.collapseBtn.setTextColor(t.textPrimary)
+        nowPlayingSheet.miniTitleView.setTextColor(primaryInk)
+        nowPlayingSheet.miniTitleView.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        nowPlayingSheet.miniArtistView.setTextColor(secondaryInk)
+        nowPlayingSheet.miniArtistView.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        nowPlayingSheet.miniCoverView.setBackgroundColor(m3ChipBg(t, active = false))
+
+        // Mini botón Play/Pausa invertido en blanco/negro + Next plano neutro
+        nowPlayingSheet.miniPlayPauseBtn.applyThemeColors(
+            fillColor = neutralInvertedBg(t),
+            iconTint = neutralInvertedInk(t),
+            strokeWidthPx = 0,
+            strokeColor = 0
+        )
+
+        val miniNextBg = expressiveWingBg(t)
+        nowPlayingSheet.miniNextDrawable.apply {
+            setColor(miniNextBg)
+            setStroke(0, Color.TRANSPARENT)
+        }
+        nowPlayingSheet.miniNextBtn.setColorFilter(primaryInk)
+        nowPlayingSheet.miniNextBtn.invalidate()
+
+        nowPlayingSheet.miniProgressBar.progressTintList = ColorStateList.valueOf(primaryInk)
+        nowPlayingSheet.miniProgressBar.progressBackgroundTintList = ColorStateList.valueOf(
+            ColorUtils.setAlphaComponent(primaryInk, 46)
+        )
+        nowPlayingSheet.collapseBtn.setTextColor(primaryInk)
+        nowPlayingSheet.collapseBtnDrawable.apply {
+            setColor(m3ChipBg(t, active = false))
+            setStroke(0, Color.TRANSPARENT)
+        }
+        nowPlayingSheet.setDragHandleColor(ColorUtils.setAlphaComponent(primaryInk, 96))
         updateQueueInPlayerButton(t)
     }
 
     private fun updateQueueInPlayerButton(t: ThemeColors) {
         if (!::btnQueueInPlayer.isInitialized) return
         val active = ::nowPlayingSheet.isInitialized && nowPlayingSheet.isQueueVisible
-        val lineColor = if (active) t.accent else t.textPrimary
-        btnQueueInPlayer.setImageDrawable(createStackedLinesDrawable(lineColor))
-        btnQueueInPlayer.background = if (active) {
-            GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(t.accentLight)
-            }
+        val inactiveIconColor = ColorUtils.setAlphaComponent(neutralPrimaryInk(t), 224)
+        if (active) {
+            queueToolbarPillDrawable?.setColor(neutralInvertedBg(t))
+            btnQueueInPlayer.setColorFilter(neutralInvertedInk(t))
         } else {
-            null
+            queueToolbarPillDrawable?.setColor(Color.TRANSPARENT)
+            btnQueueInPlayer.setColorFilter(inactiveIconColor)
         }
-    }
-
-    private fun createStackedLinesDrawable(lineColor: Int): android.graphics.drawable.Drawable {
-        return object : android.graphics.drawable.Drawable() {
-            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = lineColor
-                style = Paint.Style.FILL
-            }
-
-            override fun draw(canvas: Canvas) {
-                val b = bounds
-                val w = b.width().toFloat()
-                val h = b.height().toFloat()
-                if (w <= 0f || h <= 0f) return
-
-                val lineW = w * 0.68f
-                val lineH = (h * 0.09f).coerceAtLeast(3f)
-                val gap = h * 0.16f
-                val totalH = lineH * 3f + gap * 2f
-                val left = b.left + (w - lineW) / 2f
-                val right = left + lineW
-                val startY = b.top + (h - totalH) / 2f
-                val radius = lineH / 2f
-
-                for (i in 0 until 3) {
-                    val top = startY + i * (lineH + gap)
-                    canvas.drawRoundRect(left, top, right, top + lineH, radius, radius, paint)
-                }
-            }
-
-            override fun setAlpha(alpha: Int) {
-                paint.alpha = alpha
-            }
-
-            override fun setColorFilter(colorFilter: ColorFilter?) {
-                paint.colorFilter = colorFilter
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-        }
+        btnQueueInPlayer.invalidate()
     }
 
 
     private fun applyNowPlayingSheetSurface(t: ThemeColors, progress: Float) {
         if (!::nowPlayingSheet.isInitialized) return
-        val alpha = (242 - (62 * progress)).toInt().coerceIn(170, 245)
-        val strokeAlpha = ((1f - progress) * 55).toInt().coerceIn(0, 55)
-        val strokeBase = if (t.isDark) Color.WHITE else Color.BLACK
-        nowPlayingSheet.background = GradientDrawable().apply {
-            cornerRadius = dp(18) * (1f - progress)
-            setColor(ColorUtils.setAlphaComponent(t.bgBase, alpha))
-            setStroke(dp(1), ColorUtils.setAlphaComponent(strokeBase, strokeAlpha))
-        }
+        val p = progress.coerceIn(0f, 1f)
+        val miniFill = expressiveMiniSurfaceFill(t)
+        val expandedFill = m3SurfaceElevated(t)
+        val blendFraction = (p / 0.35f).coerceIn(0f, 1f)
+        val fill = ColorUtils.blendARGB(miniFill, expandedFill, blendFraction)
+        nowPlayingSheet.updateSurfaceAppearance(fill, Color.TRANSPARENT, p)
     }
 
     private var artistChannelControllerInstance: ArtistChannelController? = null
@@ -2347,9 +3304,50 @@ class MainActivity : AppCompatActivity() {
             onClosed = {
                 artistChannelOverlay = null
                 activeArtistChannelStat = null
-                if (::tabScrollView.isInitialized && currentSheetSlideProgress <= 0.88f) {
+                if (::tabScrollView.isInitialized && currentSheetSlideProgress <= 0.45f) {
                     tabScrollView.visibility = View.VISIBLE
                     tabScrollView.alpha = 1f
+                }
+            },
+            getCurrentPlayingPath = { playlistActual.getOrNull(currentIndex) },
+            onDownloadTrack = { ytUrl, _ ->
+                Toast.makeText(this, "Iniciando descarga...", Toast.LENGTH_SHORT).show()
+                val destFolder = File(getExternalFilesDir(null), "Base-Musica/Recien agregados")
+                if (!destFolder.exists()) destFolder.mkdirs()
+                viewModel.loadLocalMusic()
+                viewModel.downloadSingleTrack(ytUrl, "Recien agregados") { success ->
+                    if (success) {
+                        autoDownloadMatchingVideo(ytUrl, destFolder)
+                        Toast.makeText(this, "¡Descarga completa!", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Error en descarga", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onAddTrackToQueue = { entry ->
+                val eId = entry["id"].orEmpty()
+                val eTitle = entry["title"].orEmpty().replace("|", "-").trim()
+                val eThumb = entry["thumbnail"].orEmpty().ifBlank {
+                    if (eId.length == 11) "https://i.ytimg.com/vi/$eId/hqdefault.jpg" else ""
+                }
+                if (eId.isNotBlank() && eTitle.isNotBlank()) {
+                    if (playlistActual.isEmpty()) {
+                        reproducirDesdeYoutube(eId, eTitle, eThumb, "Cola YouTube", false)
+                    } else {
+                        val pending = "PENDING_YT|$eId|$eTitle|$eThumb|https://www.youtube.com/watch?v=$eId"
+                        if (!playlistActual.contains(pending)) {
+                            playlistActual.add(pending)
+                        }
+                        musicService?.playlist?.let { q ->
+                            if (!q.contains(pending)) q.add(pending)
+                        }
+                        if (::queueAdapter.isInitialized) {
+                            queueAdapter.updateList(playlistActual)
+                        } else {
+                            precargarCaratulasCola(playlistActual)
+                        }
+                        Toast.makeText(this, "Agregado a la cola", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         )
@@ -2357,7 +3355,11 @@ class MainActivity : AppCompatActivity() {
         return ctrl
     }
 
-    private fun openArtistChannelOverlay(artist: UsageStatsManager.ArtistStat) {
+    private fun openArtistChannelOverlay(
+        artist: UsageStatsManager.ArtistStat,
+        channelUrlHint: String = "",
+        avatarHint: String = ""
+    ) {
         val ctrl = getOrCreateArtistChannelController()
         activeArtistChannelStat = artist
         if (::tabScrollView.isInitialized) {
@@ -2367,7 +3369,9 @@ class MainActivity : AppCompatActivity() {
             hostContainer = contentFrame,
             artist = artist,
             theme = currentTheme,
-            topInsetPx = statusBarTopInsetPx
+            topInsetPx = if (isDownloadBannerVisible) dp(6) else statusBarTopInsetPx,
+            channelUrlHint = channelUrlHint,
+            avatarHint = avatarHint
         )
         artistChannelOverlay = ctrl.overlayView
     }
@@ -2376,7 +3380,7 @@ class MainActivity : AppCompatActivity() {
         artistChannelControllerInstance?.close(notifyHost = true)
         artistChannelOverlay = null
         activeArtistChannelStat = null
-        if (::tabScrollView.isInitialized && currentSheetSlideProgress <= 0.88f) {
+        if (::tabScrollView.isInitialized && currentSheetSlideProgress <= 0.45f) {
             tabScrollView.visibility = View.VISIBLE
             tabScrollView.alpha = 1f
         }
@@ -2686,6 +3690,7 @@ class MainActivity : AppCompatActivity() {
                 isCrossfadeEnabled = checked
                 musicService?.isCrossfadeEnabled = checked
             },
+            theme = { currentTheme },
             animateThemeTransition = { theme -> animateThemeTransition(theme) },
             isTvMode = { isTvMode },
             getDynamicThemeMode = { dynamicThemeMode },
@@ -2812,6 +3817,7 @@ class MainActivity : AppCompatActivity() {
             btnPlayPause = { btnPlayPause },
             dotLoop = { dotLoop },
             btnFavRadial = { btnFavRadial },
+            onLoopChanged = { updateLoopToolbarButton(currentTheme) },
             currentTitle = { if (::txtTitle.isInitialized) txtTitle.text?.toString().orEmpty() else null },
             getMapPlaylists = { mapPlaylists },
             updateQueueUi = { q -> if (::queueAdapter.isInitialized) queueAdapter.updateList(q) else precargarCaratulasCola(q) },
@@ -2848,6 +3854,7 @@ class MainActivity : AppCompatActivity() {
             contentFrame = { if (::contentFrame.isInitialized) contentFrame else null },
             playlistViews = { buildPlaylistsViews() },
             getMapPlaylists = { mapPlaylists },
+            getCurrentPlayingPath = { playlistActual.getOrNull(currentIndex) },
             loadCoverListAsync = { p, img -> loadCoverListAsync(p, img) },
             loadExternalImageAsync = { u, img -> loadExternalImageAsync(u, img) },
             playQueue = { label, queue, idx -> playerControls.playQueue(label, queue, idx, true) },
@@ -2856,7 +3863,7 @@ class MainActivity : AppCompatActivity() {
             loadLocalMusic = { viewModel.loadLocalMusic() },
             downloadSingleTrack = { url, folder, cb -> viewModel.downloadSingleTrack(url, folder, cb) },
             autoDownloadMatchingVideo = { url, dest -> autoDownloadMatchingVideo(url, dest) },
-            onOpenArtistChannel = { artistName: String, _: String, _: String ->
+            onOpenArtistChannel = { artistName: String, channelUrl: String, avatarUrl: String ->
                 val localMatches = getAllLocalAudioFiles().filter { file ->
                     file.nameWithoutExtension.contains(artistName, ignoreCase = true) ||
                         (file.parentFile?.name.orEmpty()).contains(artistName, ignoreCase = true)
@@ -2867,7 +3874,7 @@ class MainActivity : AppCompatActivity() {
                     playCount = 0,
                     tracks = localMatches
                 )
-                openArtistChannelOverlay(stat)
+                openArtistChannelOverlay(stat, channelUrlHint = channelUrl, avatarHint = avatarUrl)
             }
         )
     }

@@ -12,7 +12,11 @@ import androidx.work.*
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -80,7 +84,12 @@ class PlaylistDownloadWorker(
 
             // Actualizar Foreground Service con notificación activa
             try {
-                val fgInfo = createForegroundInfo("Descargando: ${nextItem.title}", "Carpeta: ${nextItem.playlistName}")
+                val fgInfo = createForegroundInfo(
+                    title = "Descargando: ${nextItem.title}",
+                    subtitle = "Preparando... • ${nextItem.playlistName}",
+                    progress = 0,
+                    indeterminate = true
+                )
                 setForeground(fgInfo)
             } catch (e: Exception) {
                 android.util.Log.e("PlaylistDownloadWorker", "Error iniciando Foreground: ${e.message}")
@@ -110,33 +119,98 @@ class PlaylistDownloadWorker(
         Result.success()
     }
 
+    private val coverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private suspend fun downloadSingleTrackInternal(item: DownloadItemEntity): Boolean {
+        val jobId = RellyDownloadProgressBus.beginJob(RellyDownloadProgressBus.Source.WORKER, item.playlistName)
+        val coverDeferred = coverScope.async {
+            CoverArtManager.fetchThumbnailBytes(item.videoUrl, item.thumbnail)
+        }
         return try {
             val destFolder = File(context.getExternalFilesDir(null), "Base-Musica/${item.playlistName}").apply { mkdirs() }
-            val beforeFiles = destFolder.listFiles()?.associate { it.name to it.lastModified() }.orEmpty()
-            val req = YoutubeDLRequest(item.videoUrl).applySensitiveBypass().also { getRellyAppContext()?.let { c -> prefetchLyricsForDownloadedTrack(c, item.videoUrl) } }.also { saveRellySourceUrl(item.videoUrl) }
-            req.addOption("--compat-options", "no-youtube-unavailable-videos")
-            req.addOption("--no-playlist")
-            req.addOption("-f", "best[height<=480][ext=mp4]/best[ext=mp4]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best")
-            req.addOption("--merge-output-format", "mp4")
-            req.addOption("--embed-thumbnail")
-            req.addOption("--embed-metadata")
-            req.addOption("-o", File(destFolder, "%(title)s.%(ext)s").absolutePath)
 
-            com.sdm.music.YtDlpConcurrencyGuard.background {
-                YoutubeDL.getInstance().execute(req, null, null)
+            LrcManager.saveVideoSourceForSong(context, item.videoUrl, item.title, item.videoUrl)
+            saveRellySourceUrl(item.videoUrl, item.title)
+
+            var lastNotifElapsed = 0L
+            var lastNotifIndeterminate: Boolean? = null
+            var lastNotifPct = -1
+
+            val result = com.sdm.music.YtDlpConcurrencyGuard.downloadWorker {
+                FastAudioDownloadEngine.downloadAudioTrack(
+                    context = context,
+                    url = item.videoUrl,
+                    destFolder = destFolder,
+                    tag = "PlaylistWorker#${item.id}",
+                    folderName = item.playlistName,
+                    titleHint = item.title,
+                    progressSource = RellyDownloadProgressBus.Source.WORKER,
+                    progressJobId = jobId
+                ) { indeterminate, pctInt ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val stateChanged = lastNotifIndeterminate != indeterminate
+                    val shouldNotify = stateChanged || pctInt >= 100 || (pctInt > lastNotifPct && now - lastNotifElapsed >= 500L)
+                    if (shouldNotify) {
+                        lastNotifElapsed = now
+                        lastNotifIndeterminate = indeterminate
+                        lastNotifPct = pctInt
+                        val subtitle = if (indeterminate) {
+                            "Preparando... • ${item.playlistName}"
+                        } else {
+                            "Descargando... ${pctInt}% • ${item.playlistName}"
+                        }
+                        try {
+                            notificationManager.notify(
+                                NOTIFICATION_ID,
+                                buildProgressNotification(
+                                    title = "Descargando: ${item.title}",
+                                    subtitle = subtitle,
+                                    progress = pctInt,
+                                    indeterminate = indeterminate
+                                )
+                            )
+                        } catch (_: Exception) {}
+                    }
+                }
             }
-            val createdOrUpdated = destFolder.listFiles()?.any { f ->
-                f.isFile && f.length() > 0L &&
-                    f.extension.lowercase() in setOf("mp4", "m4a", "mp3", "webm", "opus", "ogg") &&
-                    beforeFiles[f.name] != f.lastModified()
-            } == true
-            createdOrUpdated || destFolder.listFiles()?.any { f ->
-                f.isFile && f.length() > 0L && f.extension.lowercase() in setOf("mp4", "m4a", "mp3", "webm", "opus", "ogg")
+            val validExts = setOf("mp4", "m4a", "mp3", "webm", "opus", "ogg")
+            val createdOrUpdatedFile = result.audioFile
+            if (createdOrUpdatedFile != null) {
+                LyricsRepository.prefetchLyricsForDownloadAsync(
+                    context = context,
+                    targetAudioFile = createdOrUpdatedFile,
+                    videoUrl = item.videoUrl,
+                    titleHint = item.title
+                )
+            }
+
+            if (createdOrUpdatedFile != null && CoverArtManager.findSidecarCover(createdOrUpdatedFile) == null) {
+                if (coverDeferred.isCompleted) {
+                    val bytes = try { coverDeferred.await() } catch (_: Exception) { null }
+                    if (bytes != null) {
+                        CoverArtManager.saveSidecarCoverBytes(createdOrUpdatedFile, bytes)
+                    }
+                } else {
+                    coverScope.launch {
+                        val bytes = try { coverDeferred.await() } catch (_: Exception) { null }
+                        if (bytes != null && CoverArtManager.findSidecarCover(createdOrUpdatedFile) == null) {
+                            CoverArtManager.saveSidecarCoverBytes(createdOrUpdatedFile, bytes)
+                        }
+                    }
+                }
+            } else {
+                coverDeferred.cancel()
+            }
+
+            createdOrUpdatedFile != null || destFolder.listFiles()?.any { f ->
+                f.isFile && f.length() > 0L && f.extension.lowercase() in validExts
             } == true
         } catch (e: Exception) {
+            coverDeferred.cancel()
             android.util.Log.e("PlaylistDownloadWorker", "Error descargando ${item.title}: ${e.message}", e)
             false
+        } finally {
+            RellyDownloadProgressBus.endJob(RellyDownloadProgressBus.Source.WORKER, jobId, item.playlistName)
         }
     }
 
@@ -161,15 +235,28 @@ class PlaylistDownloadWorker(
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    private fun createForegroundInfo(title: String, subtitle: String): ForegroundInfo {
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(subtitle)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+    private fun buildProgressNotification(
+        title: String,
+        subtitle: String,
+        progress: Int,
+        indeterminate: Boolean
+    ) = NotificationCompat.Builder(context, CHANNEL_ID)
+        .setContentTitle(title)
+        .setContentText(subtitle)
+        .setSmallIcon(android.R.drawable.stat_sys_download)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .setProgress(100, progress.coerceIn(0, 100), indeterminate)
+        .build()
+
+    private fun createForegroundInfo(
+        title: String,
+        subtitle: String,
+        progress: Int = 0,
+        indeterminate: Boolean = true
+    ): ForegroundInfo {
+        val notification = buildProgressNotification(title, subtitle, progress, indeterminate)
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)

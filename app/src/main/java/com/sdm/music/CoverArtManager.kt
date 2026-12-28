@@ -8,14 +8,158 @@ import android.net.Uri
 import android.util.LruCache
 import android.widget.ImageView
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
+
+data class CoverSavedEvent(
+    val audioPath: String,
+    val coverPath: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+object CoverArtUpdateBus {
+    private val _events = MutableSharedFlow<CoverSavedEvent>(extraBufferCapacity = 32)
+    val events: SharedFlow<CoverSavedEvent> = _events
+
+    fun notifyCoverSaved(audioPath: String, coverPath: String) {
+        _events.tryEmit(CoverSavedEvent(audioPath, coverPath))
+    }
+}
 
 class CoverArtManager(
     private val context: Context,
     private val baseMusicDir: File
 ) {
+    companion object {
+        val SIDECAR_EXTENSIONS = listOf("jpg", "jpeg", "png", "webp")
+        private val YT_ID_REGEX = Regex("""(?:v=|youtu\.be/|shorts/|embed/)([a-zA-Z0-9_-]{11})""")
+
+        fun findSidecarCover(audioFile: File): File? {
+            val parent = audioFile.parentFile ?: return null
+            if (!parent.exists()) return null
+            val baseName = audioFile.nameWithoutExtension
+            if (baseName.isBlank()) return null
+
+            // Fast path exact extension match (respects priority order)
+            for (ext in SIDECAR_EXTENSIONS) {
+                val direct = File(parent, "$baseName.$ext")
+                if (direct.isFile && direct.length() > 0L) return direct
+            }
+
+            // Fallback case-insensitive match on same base name (e.g. .JPG / .WEBP)
+            return parent.listFiles()?.firstOrNull { candidate ->
+                candidate.isFile &&
+                    candidate.length() > 0L &&
+                    candidate.extension.lowercase() in SIDECAR_EXTENSIONS &&
+                    candidate.nameWithoutExtension.equals(baseName, ignoreCase = true)
+            }
+        }
+
+        fun copySidecarCover(sourceAudio: File, destAudio: File) {
+            try {
+                val sidecar = findSidecarCover(sourceAudio) ?: return
+                val destCover = File(destAudio.parentFile ?: return, "${destAudio.nameWithoutExtension}.${sidecar.extension.lowercase()}")
+                if (sourceAudio.canonicalPath == destAudio.canonicalPath) return
+                if (!destCover.exists() || destCover.length() == 0L) {
+                    sidecar.copyTo(destCover, overwrite = true)
+                }
+            } catch (_: Exception) {}
+        }
+
+        fun extractYoutubeVideoId(rawUrl: String?): String {
+            val url = rawUrl?.trim().orEmpty()
+            if (url.isEmpty()) return ""
+            return YT_ID_REGEX.find(url)?.groupValues?.getOrNull(1).orEmpty()
+        }
+
+        fun buildThumbnailCandidates(videoUrl: String?, explicitThumbnailUrl: String? = null): List<String> {
+            val out = LinkedHashSet<String>()
+            val hint = explicitThumbnailUrl?.trim().orEmpty()
+            if (hint.startsWith("http://") || hint.startsWith("https://")) {
+                out.add(hint)
+            }
+            val vid = extractYoutubeVideoId(videoUrl)
+            if (vid.isNotEmpty()) {
+                out.add("https://i.ytimg.com/vi/$vid/hqdefault.jpg")
+                out.add("https://i.ytimg.com/vi/$vid/mqdefault.jpg")
+            }
+            return out.toList()
+        }
+
+        fun fetchThumbnailBytes(videoUrl: String?, explicitThumbnailUrl: String? = null): ByteArray? {
+            val candidates = buildThumbnailCandidates(videoUrl, explicitThumbnailUrl)
+            for (candidateUrl in candidates) {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL(candidateUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 5_000
+                        readTimeout = 7_000
+                        instanceFollowRedirects = true
+                        doInput = true
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                    }
+                    if (conn.responseCode in 200..299) {
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        if (bytes.size > 512) {
+                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                                return bytes
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            return null
+        }
+
+        fun saveSidecarCoverBytes(audioFile: File, bytes: ByteArray): File? {
+            if (bytes.isEmpty()) return null
+            val parent = audioFile.parentFile ?: return null
+            if (!parent.exists()) parent.mkdirs()
+            val target = File(parent, "${audioFile.nameWithoutExtension}.jpg")
+            val tmp = File(parent, "${audioFile.nameWithoutExtension}.jpg.tmp")
+            return try {
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                FileOutputStream(tmp).use { out ->
+                    if (bmp != null) {
+                        // Normaliza cualquier webp/png/jpg descargado a un .jpg liviano y compatible
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                        bmp.recycle()
+                    } else {
+                        out.write(bytes)
+                    }
+                    out.flush()
+                }
+                if (tmp.length() <= 0L) {
+                    tmp.delete()
+                    return null
+                }
+                if (target.exists()) target.delete()
+                val finalFile = if (tmp.renameTo(target)) target else {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                    target
+                }
+                CoverArtUpdateBus.notifyCoverSaved(audioFile.absolutePath, finalFile.absolutePath)
+                logRellyDl("COVER_SAVED file=${finalFile.name} bytes=${finalFile.length()} for=${audioFile.name}")
+                finalFile
+            } catch (e: Exception) {
+                try { tmp.delete() } catch (_: Exception) {}
+                logRellyDl("COVER_SAVE_ERROR for=${audioFile.name} error=${e.message}")
+                null
+            }
+        }
+    }
+
     enum class TargetType { PLAYLIST, TRACK, ARTIST }
 
     data class EditRequest(
@@ -38,7 +182,7 @@ class CoverArtManager(
     fun bindPlaylistCover(folder: File, imageView: ImageView, sizePx: Int = 300) {
         val cacheKey = "pl_${folder.absolutePath}_$sizePx"
         loadAsync(cacheKey, imageView) {
-            resolvePlaylistBitmap(folder, sizePx)
+            resolvePlaylistBitmapWithRealFlag(folder, sizePx)
         }
     }
 
@@ -50,7 +194,7 @@ class CoverArtManager(
     ) {
         val cacheKey = "tr_${trackFile.absolutePath}_$sizePx"
         loadAsync(cacheKey, imageView, onLoaded) {
-            resolveTrackBitmap(trackFile, sizePx)
+            resolveTrackBitmapWithRealFlag(trackFile, sizePx)
         }
     }
 
@@ -64,11 +208,16 @@ class CoverArtManager(
         loadAsync(cacheKey, imageView) {
             val artistFile = getArtistCoverFile(artistName)
             when {
-                artistFile.exists() -> decodeSampledExifBitmap(artistFile, sizePx, sizePx)
-                    ?: if (fallbackTrack != null && fallbackTrack.exists()) resolveTrackBitmap(fallbackTrack, sizePx)
-                    else generateMonogramBitmap(artistName, sizePx)
-                fallbackTrack != null && fallbackTrack.exists() -> resolveTrackBitmap(fallbackTrack, sizePx)
-                else -> generateMonogramBitmap(artistName, sizePx)
+                artistFile.exists() -> {
+                    val decoded = decodeSampledExifBitmap(artistFile, sizePx, sizePx)
+                    when {
+                        decoded != null -> decoded to true
+                        fallbackTrack != null && fallbackTrack.exists() -> resolveTrackBitmapWithRealFlag(fallbackTrack, sizePx)
+                        else -> generateMonogramBitmap(artistName, sizePx) to false
+                    }
+                }
+                fallbackTrack != null && fallbackTrack.exists() -> resolveTrackBitmapWithRealFlag(fallbackTrack, sizePx)
+                else -> generateMonogramBitmap(artistName, sizePx) to false
             }
         }
     }
@@ -77,7 +226,7 @@ class CoverArtManager(
         cacheKey: String,
         imageView: ImageView,
         onLoaded: ((Bitmap) -> Unit)? = null,
-        loader: () -> Bitmap
+        loader: () -> Pair<Bitmap, Boolean>
     ) {
         (imageView.tag as? Job)?.cancel()
 
@@ -90,11 +239,14 @@ class CoverArtManager(
         }
 
         val job = CoroutineScope(Dispatchers.Main + SupervisorJob()).launch {
-            val bmp = withContext(Dispatchers.IO) {
+            val (bmp, isRealArt) = withContext(Dispatchers.IO) {
                 try {
-                    loader().also { memoryCache.put(cacheKey, it) }
+                    loader().also { (loadedBmp, real) ->
+                        // No cachear monogramas placeholder para que la portada real aparezca apenas se guarde.
+                        if (real) memoryCache.put(cacheKey, loadedBmp)
+                    }
                 } catch (_: Exception) {
-                    generateMonogramBitmap("♪", 256)
+                    generateMonogramBitmap("♪", 256) to false
                 }
             }
             if (isActive) {
@@ -105,10 +257,10 @@ class CoverArtManager(
         imageView.tag = job
     }
 
-    fun resolvePlaylistBitmap(folder: File, sizePx: Int): Bitmap {
+    private fun resolvePlaylistBitmapWithRealFlag(folder: File, sizePx: Int): Pair<Bitmap, Boolean> {
         val customCover = File(folder, ".playlist_cover.jpg")
         if (customCover.exists()) {
-            decodeSampledExifBitmap(customCover, sizePx, sizePx)?.let { return it }
+            decodeSampledExifBitmap(customCover, sizePx, sizePx)?.let { return it to true }
         }
 
         val audioFiles = folder.listFiles { f ->
@@ -116,25 +268,52 @@ class CoverArtManager(
         }?.sortedBy { it.name } ?: emptyList()
 
         for (file in audioFiles.take(4)) {
-            extractEmbeddedArt(file, sizePx)?.let { return it }
+            findSidecarCover(file)?.let { sidecar ->
+                decodeSampledExifBitmap(sidecar, sizePx, sizePx)?.let { return it to true }
+            }
+            extractEmbeddedArt(file, sizePx)?.let { return it to true }
         }
-        return generateMonogramBitmap(folder.name, sizePx)
+        return generateMonogramBitmap(folder.name, sizePx) to false
     }
 
-    fun resolveTrackBitmap(trackFile: File, sizePx: Int): Bitmap {
+    fun resolvePlaylistBitmap(folder: File, sizePx: Int): Bitmap =
+        resolvePlaylistBitmapWithRealFlag(folder, sizePx).first
+
+    fun loadRealTrackBitmap(trackFile: File, sizePx: Int): Bitmap? {
         val customCover = getTrackCoverFile(trackFile.absolutePath)
         if (customCover.exists()) {
             decodeSampledExifBitmap(customCover, sizePx, sizePx)?.let { return it }
         }
+        // 1. Priorizar portada sidecar (.jpg/.jpeg/.png/.webp) junto al archivo de audio.
+        findSidecarCover(trackFile)?.let { sidecar ->
+            decodeSampledExifBitmap(sidecar, sizePx, sizePx)?.let { return it }
+        }
+        // 2. Fallback: carátula incrustada o getFrameAtTime para .mp4 viejos.
         extractEmbeddedArt(trackFile, sizePx)?.let { return it }
 
+        // 3. Fallback: portada personalizada de la carpeta.
         trackFile.parentFile?.let { parent ->
             val folderCover = File(parent, ".playlist_cover.jpg")
             if (folderCover.exists()) {
                 decodeSampledExifBitmap(folderCover, sizePx, sizePx)?.let { return it }
             }
         }
-        return generateMonogramBitmap(trackFile.nameWithoutExtension, sizePx)
+        return null
+    }
+
+    private fun resolveTrackBitmapWithRealFlag(trackFile: File, sizePx: Int): Pair<Bitmap, Boolean> {
+        loadRealTrackBitmap(trackFile, sizePx)?.let { return it to true }
+        return generateMonogramBitmap(trackFile.nameWithoutExtension, sizePx) to false
+    }
+
+    fun resolveTrackBitmap(trackFile: File, sizePx: Int): Bitmap =
+        resolveTrackBitmapWithRealFlag(trackFile, sizePx).first
+
+    fun invalidateTrackAndPlaylist(trackFile: File) {
+        invalidatePrefix("tr_${trackFile.absolutePath}")
+        trackFile.parentFile?.let { parent ->
+            invalidatePrefix("pl_${parent.absolutePath}")
+        }
     }
 
     /**

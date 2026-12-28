@@ -372,19 +372,26 @@ class TvOverlayController(
                     return@launch
                 }
 
-                val req = YoutubeDLRequest(targetUrl).applySensitiveBypass().apply {
+                val req = YoutubeDLRequest(targetUrl).applySensitiveBypass(activity).apply {
                     addOption("--no-playlist")
-                    addOption("-f", "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best[ext=mp4]")
-                    addOption("--merge-output-format", "mp4")
+                    addOption("--no-warnings")
+                    addOption("--newline")
+                    addOption("-f", "bestvideo[height<=480][ext=mp4]/best[height<=480][ext=mp4]/best[ext=mp4]")
                     addOption("--concurrent-fragments", "4")
                     addOption("-o", outputFile.absolutePath)
                 }
 
-                YoutubeDL.getInstance().execute(req, null) { progress, _, _ ->
-                    if (progress >= 0f) {
-                        val pct = progress.toInt().coerceIn(0, 100)
-                        handler.post {
-                            txtTvStatus().text = "DESCARGANDO VIDEOCLIP ($pct%)..."
+                executeYtDlpTrackedDownload(
+                    request = req,
+                    tag = "TvManualVideoClip",
+                    url = targetUrl,
+                    folderName = "Base-Videos"
+                ) { indeterminate, pct ->
+                    handler.post {
+                        txtTvStatus().text = if (indeterminate) {
+                            "Preparando..."
+                        } else {
+                            "DESCARGANDO VIDEOCLIP ($pct%)..."
                         }
                     }
                 }
@@ -531,9 +538,9 @@ class TvOverlayController(
         tvFullscreenHost = null
 
         container.background = GradientDrawable().apply {
+            val d = activity.resources.displayMetrics.density
             setColor(Color.parseColor("#141414"))
-            cornerRadius = 38f
-            setStroke(4, Color.parseColor("#33FFFFFF"))
+            cornerRadius = 22f * d
         }
         val restoreLp = tvOriginalLp ?: FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 520, Gravity.CENTER)
         stage.addView(container, tvOriginalIndex.coerceAtMost(stage.childCount), restoreLp)
