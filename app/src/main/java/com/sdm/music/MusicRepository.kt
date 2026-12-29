@@ -2,7 +2,10 @@ package com.sdm.music
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import org.json.JSONObject
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class MusicRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -16,6 +19,159 @@ class MusicRepository(context: Context) {
         private const val PREFS_FAVORITES = "rellyfi_favorites"
         private const val KEY_DEFAULT_FAVORITES_PLAYLIST = "default_favorites_playlist"
         const val FALLBACK_FAVORITES_PLAYLIST = "Mi favs"
+        const val RECENT_PLAYLIST_NAME = "Recien agregados"
+        const val DOWNLOADED_IDS_FILE_NAME = ".downloaded_ids.json"
+
+        private val VALID_AUDIO_EXTS = setOf("mp4", "m4a", "mp3", "webm", "opus", "ogg")
+        private val FORMAT_TEMP_MP4_REGEX = Regex("""\.f\d+\.mp4$""", RegexOption.IGNORE_CASE)
+        private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
+        private val indexLock = Any()
+        private val folderIdIndexCache = ConcurrentHashMap<String, MutableMap<String, String>>()
+
+        fun getBaseMusicFolder(context: Context): File {
+            return File(context.getExternalFilesDir(null), "Base-Musica")
+        }
+
+        fun getRecentDownloadsFolder(context: Context, createIfMissing: Boolean = false): File {
+            return File(getBaseMusicFolder(context), RECENT_PLAYLIST_NAME).also { dir ->
+                if (createIfMissing && !dir.exists()) {
+                    dir.mkdirs()
+                }
+            }
+        }
+
+        fun normalizeMatchKey(raw: String): String {
+            return NON_ALNUM_REGEX.replace(raw.lowercase(Locale.ROOT), " ").trim()
+        }
+
+        fun isValidAudioDiskFile(file: File): Boolean {
+            if (!file.isFile || file.length() <= 0L) return false
+            val name = file.name
+            if (name.contains(".temp.", true) ||
+                name.endsWith(".part", true) ||
+                name.endsWith(".ytdl", true) ||
+                FORMAT_TEMP_MP4_REGEX.containsMatchIn(name)
+            ) {
+                return false
+            }
+            return file.extension.lowercase(Locale.ROOT) in VALID_AUDIO_EXTS
+        }
+
+        private fun getOrLoadFolderIdMapLocked(destFolder: File): MutableMap<String, String> {
+            val key = destFolder.absolutePath
+            folderIdIndexCache[key]?.let { return it }
+            val map = HashMap<String, String>()
+            val idxFile = File(destFolder, DOWNLOADED_IDS_FILE_NAME)
+            if (idxFile.isFile) {
+                try {
+                    val json = JSONObject(idxFile.readText(Charsets.UTF_8))
+                    val keys = json.keys()
+                    while (keys.hasNext()) {
+                        val vid = keys.next()
+                        val fname = json.optString(vid, "")
+                        if (vid.isNotBlank() && fname.isNotBlank()) {
+                            map[vid] = fname
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+            folderIdIndexCache[key] = map
+            return map
+        }
+
+        fun recordDownloadedTrackId(destFolder: File, videoId: String, fileName: String) {
+            val cleanId = videoId.trim()
+            val cleanName = fileName.trim()
+            if (cleanId.isBlank() || cleanName.isBlank()) return
+            synchronized(indexLock) {
+                val map = getOrLoadFolderIdMapLocked(destFolder)
+                if (map[cleanId] == cleanName) return
+                map[cleanId] = cleanName
+                try {
+                    if (!destFolder.exists()) destFolder.mkdirs()
+                    val json = JSONObject()
+                    map.forEach { (k, v) -> json.put(k, v) }
+                    File(destFolder, DOWNLOADED_IDS_FILE_NAME).writeText(json.toString(), Charsets.UTF_8)
+                } catch (_: Exception) {}
+            }
+        }
+
+        fun findExistingAudioInFolder(destFolder: File, videoId: String, title: String? = null): File? {
+            if (!destFolder.exists() || !destFolder.isDirectory) return null
+            val cleanId = videoId.trim()
+            if (cleanId.isNotBlank()) {
+                val mappedName = synchronized(indexLock) {
+                    getOrLoadFolderIdMapLocked(destFolder)[cleanId]
+                }
+                if (!mappedName.isNullOrBlank()) {
+                    val candidate = File(destFolder, mappedName)
+                    if (isValidAudioDiskFile(candidate)) return candidate
+                }
+            }
+
+            val cleanTitle = title.orEmpty().trim()
+            val safeHint = if (cleanTitle.isNotEmpty() || cleanId.isNotEmpty()) {
+                FastAudioDownloadEngine.sanitizeTrackFilename(cleanTitle, cleanId)
+            } else ""
+            val normTitle = normalizeMatchKey(cleanTitle)
+            val normSafeHint = normalizeMatchKey(safeHint)
+            val idFileBase = if (cleanId.isNotEmpty()) "audio_$cleanId" else ""
+
+            val files = destFolder.listFiles() ?: return null
+            for (f in files) {
+                if (!isValidAudioDiskFile(f)) continue
+                val base = f.nameWithoutExtension
+                if ((safeHint.isNotEmpty() && base.equals(safeHint, ignoreCase = true)) ||
+                    (idFileBase.isNotEmpty() && base.equals(idFileBase, ignoreCase = true)) ||
+                    (cleanId.length == 11 && base.contains(cleanId))
+                ) {
+                    return f
+                }
+                val normBase = normalizeMatchKey(base)
+                if (normBase.length >= 3 && (normBase == normTitle || normBase == normSafeHint)) {
+                    return f
+                }
+            }
+            return null
+        }
+
+        /**
+         * Comprueba si una pista remota ya existe descargada offline:
+         * primero por `videoId` en `.downloaded_ids.json` de Recientes y de cualquier carpeta en Base-Musica,
+         * y como respaldo por coincidencia de archivo de audio en disco.
+         */
+        fun isVideoDownloadedOffline(context: Context, videoId: String, title: String? = null): Boolean {
+            val cleanId = videoId.trim()
+            val cleanTitle = title.orEmpty().trim()
+            if (cleanId.isBlank() && cleanTitle.isBlank()) return false
+
+            val recentFolder = getRecentDownloadsFolder(context, createIfMissing = false)
+            if (findExistingAudioInFolder(recentFolder, cleanId, cleanTitle) != null) {
+                return true
+            }
+
+            val baseDir = getBaseMusicFolder(context)
+            if (!baseDir.exists() || !baseDir.isDirectory) return false
+
+            val recentPath = recentFolder.absolutePath
+            val entries = baseDir.listFiles() ?: return false
+            for (entry in entries) {
+                if (entry.isDirectory) {
+                    if (entry.name.startsWith(".") || entry.absolutePath == recentPath) continue
+                    if (findExistingAudioInFolder(entry, cleanId, cleanTitle) != null) {
+                        return true
+                    }
+                } else if (isValidAudioDiskFile(entry)) {
+                    val base = entry.nameWithoutExtension
+                    if ((cleanId.length == 11 && base.contains(cleanId)) ||
+                        (cleanTitle.isNotEmpty() && normalizeMatchKey(base).let { it.length >= 3 && it == normalizeMatchKey(cleanTitle) })
+                    ) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
 
         private fun prefs(context: Context) =
             context.applicationContext.getSharedPreferences(PREFS_FAVORITES, Context.MODE_PRIVATE)

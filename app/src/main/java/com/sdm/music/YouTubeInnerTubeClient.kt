@@ -106,7 +106,18 @@ data class ChannelCollectionDetail(
     val playlistUrl: String,
     val tracks: List<ChannelVideoItem>,
     val continuationToken: String? = null,
-    val fetchedAtMs: Long = System.currentTimeMillis()
+    val continuationPagesLoaded: Int = 0,
+    val fetchedAtMs: Long = System.currentTimeMillis(),
+    val expectedCount: Int? = null,
+    val hadContinuationError: Boolean = false
+)
+
+data class PlaylistFetchResult(
+    val title: String,
+    val entries: List<YtEntry>,
+    val expectedCount: Int?,
+    val hadContinuationError: Boolean,
+    val pagesLoaded: Int
 )
 
 object YouTubeInnerTubeClient {
@@ -115,11 +126,24 @@ object YouTubeInnerTubeClient {
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
     private const val CHANNEL_CACHE_TTL_MS = 10L * 60L * 1000L
+    const val MAX_PLAYLIST_PAGES = 100
+    const val MAX_PLAYLIST_TRACKS = 5000
 
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val LIST_ID_REGEX = Regex("[?&]list=([a-zA-Z0-9_-]+)")
     private val CHANNEL_ID_REGEX = Regex("/channel/(UC[a-zA-Z0-9_-]{20,})")
+    private val VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
     private val TRAILING_SLASHES = Regex("/+$")
+    private val UNAVAILABLE_TITLES = setOf(
+        "[private video]",
+        "[deleted video]",
+        "[video privado]",
+        "[video eliminado]",
+        "[unavailable video]",
+        "[video no disponible]",
+        "[unplayable]",
+        "unplayable"
+    )
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -161,7 +185,12 @@ object YouTubeInnerTubeClient {
             .put("gl", "AR")
     )
 
-    private fun postJson(endpoint: String, body: JSONObject): JSONObject? {
+    private data class PostJsonOutcome(
+        val json: JSONObject?,
+        val transientError: Boolean = false
+    )
+
+    private fun postJsonAttempt(endpoint: String, body: JSONObject): PostJsonOutcome {
         return try {
             val req = Request.Builder()
                 .url("https://www.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
@@ -171,17 +200,47 @@ object YouTubeInnerTubeClient {
                 .post(body.toString().toRequestBody(JSON_MEDIA))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
+                val code = resp.code
                 if (!resp.isSuccessful) {
-                    Log.w(TAG, "$endpoint HTTP ${resp.code}")
-                    return null
+                    Log.w(TAG, "$endpoint HTTP $code")
+                    val transient = code == 408 || code == 429 || code in 500..599
+                    return PostJsonOutcome(null, transientError = transient)
                 }
                 val text = resp.body?.string().orEmpty()
-                if (text.isBlank()) null else JSONObject(text)
+                if (text.isBlank()) {
+                    PostJsonOutcome(null, transientError = true)
+                } else {
+                    PostJsonOutcome(JSONObject(text), transientError = false)
+                }
             }
+        } catch (e: java.io.IOException) {
+            Log.w(TAG, "$endpoint IO error: ${e.message}")
+            PostJsonOutcome(null, transientError = true)
         } catch (e: Exception) {
             Log.w(TAG, "$endpoint error: ${e.message}")
-            null
+            PostJsonOutcome(null, transientError = false)
         }
+    }
+
+    private fun postJson(endpoint: String, body: JSONObject): JSONObject? =
+        postJsonAttempt(endpoint, body).json
+
+    private suspend fun postJsonWithRetry(
+        endpoint: String,
+        body: JSONObject,
+        maxRetries: Int = 2,
+        backoffMs: Long = 400L
+    ): JSONObject? {
+        for (attempt in 0..maxRetries) {
+            val outcome = postJsonAttempt(endpoint, body)
+            if (outcome.json != null) return outcome.json
+            if (!outcome.transientError) return null
+            if (attempt < maxRetries) {
+                logRellyDl("INNERTUBE_RETRY endpoint=$endpoint attempt=${attempt + 1}/$maxRetries backoffMs=$backoffMs")
+                kotlinx.coroutines.delay(backoffMs)
+            }
+        }
+        return null
     }
 
     suspend fun searchVideos(query: String, limit: Int = 12): List<YtEntry> =
@@ -502,36 +561,64 @@ object YouTubeInnerTubeClient {
     suspend fun fetchChannelCollectionDetail(
         playlistIdOrUrl: String,
         titleHint: String = "",
-        coverHint: String = ""
+        coverHint: String = "",
+        forceRefresh: Boolean = false
     ): ChannelCollectionDetail? = withContext(Dispatchers.IO) {
         val rawId = extractPlaylistId(playlistIdOrUrl)
         if (rawId.isBlank()) return@withContext null
         val cleanId = rawId.removePrefix("VL")
 
-        collectionDetailCache[cleanId]?.takeIf { !isExpired(it.fetchedAtMs) }?.let { return@withContext it }
+        if (!forceRefresh) {
+            collectionDetailCache[cleanId]
+                ?.takeIf { !isExpired(it.fetchedAtMs) && !it.hadContinuationError }
+                ?.let { return@withContext it }
+        }
 
         val browseId = "VL$cleanId"
-        val root = postJson(
-            "browse",
-            JSONObject().put("context", buildContext()).put("browseId", browseId)
+        val root = postJsonWithRetry(
+            endpoint = "browse",
+            body = JSONObject().put("context", buildContext()).put("browseId", browseId),
+            maxRetries = 2,
+            backoffMs = 400L
         ) ?: return@withContext null
 
-        val headerObj = root.optJSONObject("header")?.optJSONObject("playlistHeaderRenderer")
+        val headerNode = root.optJSONObject("header")
+        val headerObj = headerNode?.optJSONObject("playlistHeaderRenderer")
+        val pageHeader = headerNode?.optJSONObject("pageHeaderRenderer")
+        val pvm = pageHeader?.optJSONObject("content")?.optJSONObject("pageHeaderViewModel")
+
         val title = root.optJSONObject("metadata")
             ?.optJSONObject("playlistMetadataRenderer")
             ?.optString("title", "")
             .orEmpty()
             .ifBlank { extractText(headerObj?.opt("title")) }
-            .ifBlank {
-                root.optJSONObject("header")
-                    ?.optJSONObject("pageHeaderRenderer")
-                    ?.optString("pageTitle", "")
-                    .orEmpty()
-            }
+            .ifBlank { pvm?.optJSONObject("title")?.optJSONObject("dynamicTextViewModel")?.optJSONObject("text")?.optString("content", "").orEmpty() }
+            .ifBlank { pageHeader?.optString("pageTitle", "").orEmpty() }
             .ifBlank { titleHint.ifBlank { "Playlist" } }
 
-        val numVideos = extractText(headerObj?.opt("numVideosText"))
-        val viewCount = extractText(headerObj?.opt("viewCountText"))
+        var numVideos = extractText(headerObj?.opt("numVideosText"))
+        var viewCount = extractText(headerObj?.opt("viewCountText"))
+        if (numVideos.isBlank() || viewCount.isBlank()) {
+            val rows = pvm?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
+            if (rows != null) {
+                for (r in 0 until rows.length()) {
+                    val parts = rows.optJSONObject(r)?.optJSONArray("metadataParts") ?: continue
+                    for (p in 0 until parts.length()) {
+                        val txt = parts.optJSONObject(p)?.optJSONObject("text")?.optString("content", "").orEmpty().trim()
+                        if (txt.isBlank()) continue
+                        when {
+                            numVideos.isBlank() && (txt.contains("video", true) || txt.contains("canci", true) || txt.contains("tema", true) || txt.contains("pista", true)) -> {
+                                numVideos = txt
+                            }
+                            viewCount.isBlank() && (txt.contains("vista", true) || txt.contains("view", true) || txt.contains("reproducci", true)) -> {
+                                viewCount = txt
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val expectedCount = extractExpectedPlaylistCount(root, headerObj, pvm, numVideos)
         val subtitle = listOf(numVideos, viewCount).filter { it.isNotBlank() }.joinToString(" · ")
 
         val heroCover = pickThumbForWidth(
@@ -540,12 +627,20 @@ object YouTubeInnerTubeClient {
                 ?.optJSONObject("thumbnail")
                 ?.optJSONArray("thumbnails"),
             640
-        )
+        ).ifBlank {
+            pickThumbForWidth(
+                pvm?.optJSONObject("heroImage")
+                    ?.optJSONObject("contentPreviewImageViewModel")
+                    ?.optJSONObject("image")
+                    ?.optJSONArray("sources"),
+                640
+            )
+        }
 
         val tracks = mutableListOf<ChannelVideoItem>()
         val seen = HashSet<String>()
         val contHolder = arrayOf<String?>(null)
-        extractCollectionTracksFromBrowse(root, tracks, seen, contHolder, 200)
+        extractCollectionTracksFromBrowse(root, tracks, seen, contHolder, MAX_PLAYLIST_TRACKS)
 
         val finalCover = heroCover
             .ifBlank { coverHint }
@@ -554,11 +649,16 @@ object YouTubeInnerTubeClient {
         val detail = ChannelCollectionDetail(
             id = cleanId,
             title = title,
-            subtitle = subtitle.ifBlank { "${tracks.size} canciones" },
+            subtitle = subtitle.ifBlank {
+                if (contHolder[0].isNullOrBlank()) "${tracks.size} canciones" else "${tracks.size}+ canciones"
+            },
             coverUrl = finalCover,
             playlistUrl = "https://www.youtube.com/playlist?list=$cleanId",
             tracks = tracks,
-            continuationToken = contHolder[0]
+            continuationToken = contHolder[0],
+            continuationPagesLoaded = 0,
+            expectedCount = expectedCount,
+            hadContinuationError = false
         )
         collectionDetailCache[cleanId] = detail
         detail
@@ -567,47 +667,130 @@ object YouTubeInnerTubeClient {
     suspend fun loadNextCollectionTracksPage(current: ChannelCollectionDetail): ChannelCollectionDetail? =
         withContext(Dispatchers.IO) {
             val token = current.continuationToken?.takeIf { it.isNotBlank() } ?: return@withContext null
-            val root = postJson(
-                "browse",
-                JSONObject().put("context", buildContext()).put("continuation", token)
+            val root = postJsonWithRetry(
+                endpoint = "browse",
+                body = JSONObject().put("context", buildContext()).put("continuation", token),
+                maxRetries = 2,
+                backoffMs = 400L
             ) ?: return@withContext null
-            val bodyItems = extractContinuationBodyItems(root) ?: return@withContext null
             val seen = current.tracks.mapTo(HashSet()) { it.id }
             val extra = mutableListOf<ChannelVideoItem>()
             val contHolder = arrayOf<String?>(null)
-            extractCollectionTracksArray(bodyItems, extra, seen, contHolder, 200)
+            parseContinuationResponseTracks(root, extra, seen, contHolder, MAX_PLAYLIST_TRACKS)
+            val nextTok = contHolder[0]?.takeIf { it.isNotBlank() && it != token }
+            val newTracks = current.tracks + extra
+            val updatedSubtitle = if (current.subtitle.endsWith("+ canciones") || current.subtitle.endsWith(" canciones")) {
+                if (nextTok.isNullOrBlank()) "${newTracks.size} canciones" else "${newTracks.size}+ canciones"
+            } else {
+                current.subtitle
+            }
             val updated = current.copy(
-                tracks = current.tracks + extra,
-                continuationToken = contHolder[0],
+                subtitle = updatedSubtitle,
+                tracks = newTracks,
+                continuationToken = nextTok,
+                continuationPagesLoaded = current.continuationPagesLoaded + 1,
                 fetchedAtMs = System.currentTimeMillis()
             )
             collectionDetailCache[current.id] = updated
             updated
         }
 
-    suspend fun fetchPlaylist(playlistUrl: String, limit: Int = 0): Pair<String, List<YtEntry>> =
+    suspend fun fetchChannelCollectionDetailFull(
+        playlistIdOrUrl: String,
+        titleHint: String = "",
+        coverHint: String = "",
+        limit: Int = 0,
+        forceRefresh: Boolean = false
+    ): ChannelCollectionDetail? = withContext(Dispatchers.IO) {
+        val initial = fetchChannelCollectionDetail(playlistIdOrUrl, titleHint, coverHint, forceRefresh)
+            ?: return@withContext null
+        val cap = if (limit > 0) minOf(limit, MAX_PLAYLIST_TRACKS) else MAX_PLAYLIST_TRACKS
+        val tracks = initial.tracks.toMutableList()
+        val seen = tracks.mapTo(HashSet()) { it.id }
+        val visitedTokens = HashSet<String>()
+        var nextTok = initial.continuationToken
+        var pages = initial.continuationPagesLoaded
+        var hadContinuationError = initial.hadContinuationError
+
+        if (pages == 0) {
+            logRellyDl(
+                "PLAYLIST_PAGE page=1 pageItems=${initial.tracks.size} totalSoFar=${tracks.size} hasNext=${!nextTok.isNullOrBlank()}"
+            )
+        }
+
+        while (!nextTok.isNullOrBlank() && tracks.size < cap && pages < MAX_PLAYLIST_PAGES) {
+            if (!visitedTokens.add(nextTok)) break
+            val contRoot = postJsonWithRetry(
+                endpoint = "browse",
+                body = JSONObject().put("context", buildContext()).put("continuation", nextTok),
+                maxRetries = 2,
+                backoffMs = 400L
+            )
+            if (contRoot == null) {
+                hadContinuationError = true
+                logRellyDl(
+                    "PLAYLIST_PAGE_ERROR page=${pages + 2} totalSoFar=${tracks.size} error=continuation_failed_after_retries"
+                )
+                break
+            }
+            pages++
+            val nextHolder = arrayOf<String?>(null)
+            val beforeCount = tracks.size
+            parseContinuationResponseTracks(contRoot, tracks, seen, nextHolder, cap)
+            val pageAdded = tracks.size - beforeCount
+            val candidateTok = nextHolder[0]
+            if (candidateTok.isNullOrBlank() || (pageAdded == 0 && candidateTok in visitedTokens)) {
+                nextTok = null
+            } else {
+                nextTok = candidateTok
+            }
+            val hasNext = !nextTok.isNullOrBlank() && nextTok !in visitedTokens && tracks.size < cap && pages < MAX_PLAYLIST_PAGES
+            logRellyDl(
+                "PLAYLIST_PAGE page=${pages + 1} pageItems=$pageAdded totalSoFar=${tracks.size} hasNext=$hasNext"
+            )
+            if (nextTok == null) break
+        }
+
+        val finalTracks = if (limit > 0 && tracks.size > cap) tracks.take(cap) else tracks
+        val finalSubtitle = if (initial.subtitle.endsWith("+ canciones") || initial.subtitle.endsWith(" canciones")) {
+            if (nextTok.isNullOrBlank()) "${finalTracks.size} canciones" else "${finalTracks.size}+ canciones"
+        } else {
+            initial.subtitle
+        }
+        val resolved = initial.copy(
+            subtitle = finalSubtitle,
+            tracks = finalTracks,
+            continuationToken = nextTok,
+            continuationPagesLoaded = pages,
+            fetchedAtMs = System.currentTimeMillis(),
+            hadContinuationError = hadContinuationError
+        )
+        if (limit <= 0) {
+            val exp = resolved.expectedCount
+            val seemsComplete = !hadContinuationError && (exp == null || exp <= 0 || finalTracks.size.toDouble() >= exp * 0.95)
+            if (seemsComplete) {
+                collectionDetailCache[initial.id] = resolved
+            } else {
+                collectionDetailCache.remove(initial.id)
+            }
+        }
+        resolved
+    }
+
+    suspend fun fetchPlaylistWithMeta(playlistUrl: String, limit: Int = 0): PlaylistFetchResult =
         withContext(Dispatchers.IO) {
             val listId = extractPlaylistId(playlistUrl).removePrefix("VL")
-            if (listId.isBlank()) return@withContext Pair("Playlist Descargada", emptyList())
-            val detail = fetchChannelCollectionDetail(listId)
-                ?: return@withContext Pair("Playlist Descargada", emptyList())
-            val cap = if (limit > 0) limit else 200
-            val tracks = detail.tracks.toMutableList()
-            var nextTok = detail.continuationToken
-            var pages = 0
-            while (!nextTok.isNullOrBlank() && tracks.size < cap && pages < 4) {
-                pages++
-                val contRoot = postJson(
-                    "browse",
-                    JSONObject().put("context", buildContext()).put("continuation", nextTok)
-                ) ?: break
-                val bodyItems = extractContinuationBodyItems(contRoot) ?: break
-                val seen = tracks.mapTo(HashSet()) { it.id }
-                val nextHolder = arrayOf<String?>(null)
-                extractCollectionTracksArray(bodyItems, tracks, seen, nextHolder, cap)
-                nextTok = nextHolder[0]
+            if (listId.isBlank()) {
+                return@withContext PlaylistFetchResult("Playlist Descargada", emptyList(), null, false, 0)
             }
-            val entries = tracks.take(cap).map {
+            val resolved = fetchChannelCollectionDetailFull(
+                playlistIdOrUrl = listId,
+                limit = limit,
+                forceRefresh = (limit <= 0)
+            )
+                ?: return@withContext PlaylistFetchResult("Playlist Descargada", emptyList(), null, true, 0)
+            val cap = if (limit > 0) minOf(limit, MAX_PLAYLIST_TRACKS) else MAX_PLAYLIST_TRACKS
+            val entries = resolved.tracks.take(cap).map {
                 mapOf(
                     "id" to it.id,
                     "title" to it.title,
@@ -615,7 +798,23 @@ object YouTubeInnerTubeClient {
                     "url" to it.url
                 )
             }
-            Pair(detail.title, entries)
+            val totalPages = 1 + resolved.continuationPagesLoaded
+            logRellyDl(
+                "PLAYLIST_RESOLVED pages=$totalPages totalTracks=${entries.size} expected=${resolved.expectedCount ?: -1} playlistId=$listId"
+            )
+            PlaylistFetchResult(
+                title = resolved.title,
+                entries = entries,
+                expectedCount = resolved.expectedCount,
+                hadContinuationError = resolved.hadContinuationError,
+                pagesLoaded = totalPages
+            )
+        }
+
+    suspend fun fetchPlaylist(playlistUrl: String, limit: Int = 0): Pair<String, List<YtEntry>> =
+        withContext(Dispatchers.IO) {
+            val res = fetchPlaylistWithMeta(playlistUrl, limit)
+            Pair(res.title, res.entries)
         }
 
     suspend fun resolveArtistChannel(artistName: String): YouTubeArtistChannel? =
@@ -1041,19 +1240,252 @@ object YouTubeInnerTubeClient {
         return emptyList()
     }
 
-    private fun extractContinuationBodyItems(root: JSONObject): JSONArray? {
-        val actions = root.optJSONArray("onResponseReceivedActions") ?: return null
-        for (i in 0 until actions.length()) {
-            val act = actions.optJSONObject(i) ?: continue
-            act.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")?.let {
-                return it
+    private fun isExplicitlyUnavailableTitle(title: String): Boolean {
+        val low = title.trim().lowercase()
+        return low in UNAVAILABLE_TITLES
+    }
+
+    private fun isValidPlaylistVideo(id: String, title: String): Boolean {
+        if (!VIDEO_ID_REGEX.matches(id)) return false
+        return !isExplicitlyUnavailableTitle(title)
+    }
+
+    private fun parsePlaylistCountText(raw: String): Int? {
+        val txt = raw.trim()
+        if (txt.isBlank()) return null
+        if (txt.contains("vista", true) || txt.contains("view", true) || txt.contains("reproducci", true)) {
+            return null
+        }
+        if (Regex("""\d+(?:[.,]\d+)?\s*[kmb]\b""", RegexOption.IGNORE_CASE).containsMatchIn(txt)) {
+            return null
+        }
+        val labeledMatch = Regex(
+            """(\d[\d.,\s\u00A0]*)\s*(?:videos?|canciones|canci[oó]n|temas?|pistas?|tracks?)\b""",
+            RegexOption.IGNORE_CASE
+        ).find(txt)
+        val rawDigits = labeledMatch?.groupValues?.getOrNull(1)
+            ?: Regex("""\b(\d[\d.,\s\u00A0]*)\b""").find(txt)?.groupValues?.getOrNull(1)
+            ?: return null
+        val normalized = rawDigits.replace(Regex("[.,\\s\\u00A0]+"), "")
+        return normalized.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    private fun extractExpectedPlaylistCount(
+        root: JSONObject,
+        headerObj: JSONObject?,
+        pvm: JSONObject?,
+        numVideosText: String
+    ): Int? {
+        parsePlaylistCountText(numVideosText)?.let { return it }
+
+        val bylineArr = headerObj?.optJSONArray("byline")
+        if (bylineArr != null) {
+            for (i in 0 until bylineArr.length()) {
+                val t = extractText(bylineArr.optJSONObject(i)?.optJSONObject("playlistBylineRenderer")?.opt("text"))
+                parsePlaylistCountText(t)?.let { return it }
             }
-            val reload = act.optJSONObject("reloadContinuationItemsCommand")
-            if (reload != null && reload.optString("slot") != "RELOAD_CONTINUATION_SLOT_HEADER") {
-                reload.optJSONArray("continuationItems")?.let { return it }
+        }
+
+        val rows = pvm?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
+        if (rows != null) {
+            for (r in 0 until rows.length()) {
+                val parts = rows.optJSONObject(r)?.optJSONArray("metadataParts") ?: continue
+                for (p in 0 until parts.length()) {
+                    val txt = parts.optJSONObject(p)?.optJSONObject("text")?.optString("content", "").orEmpty()
+                    parsePlaylistCountText(txt)?.let { return it }
+                }
+            }
+        }
+
+        val sidebarItems = root.optJSONObject("sidebar")
+            ?.optJSONObject("playlistSidebarRenderer")
+            ?.optJSONArray("items")
+        if (sidebarItems != null) {
+            for (i in 0 until sidebarItems.length()) {
+                val stats = sidebarItems.optJSONObject(i)
+                    ?.optJSONObject("playlistSidebarPrimaryInfoRenderer")
+                    ?.optJSONArray("stats") ?: continue
+                for (s in 0 until stats.length()) {
+                    val statText = extractText(stats.opt(s))
+                    parsePlaylistCountText(statText)?.let { return it }
+                }
             }
         }
         return null
+    }
+
+    private fun extractVideoIdFromCommand(cmdObj: JSONObject?, depth: Int = 0): String {
+        if (cmdObj == null || depth > 6) return ""
+        cmdObj.optJSONObject("watchEndpoint")?.optString("videoId", "")?.trim()
+            ?.takeIf { VIDEO_ID_REGEX.matches(it) }?.let { return it }
+        cmdObj.optJSONObject("reelWatchEndpoint")?.optString("videoId", "")?.trim()
+            ?.takeIf { VIDEO_ID_REGEX.matches(it) }?.let { return it }
+        cmdObj.optJSONObject("innertubeCommand")?.let { inner ->
+            val hit = extractVideoIdFromCommand(inner, depth + 1)
+            if (hit.isNotEmpty()) return hit
+        }
+        cmdObj.optJSONObject("command")?.let { inner ->
+            val hit = extractVideoIdFromCommand(inner, depth + 1)
+            if (hit.isNotEmpty()) return hit
+        }
+        val nested = cmdObj.optJSONObject("commandExecutorCommand")?.optJSONArray("commands")
+            ?: cmdObj.optJSONArray("commands")
+        if (nested != null) {
+            for (i in 0 until nested.length()) {
+                val hit = extractVideoIdFromCommand(nested.optJSONObject(i), depth + 1)
+                if (hit.isNotEmpty()) return hit
+            }
+        }
+        return ""
+    }
+
+    private fun extractTokenFromCommand(cmdObj: JSONObject?, depth: Int = 0): String? {
+        if (cmdObj == null || depth > 6) return null
+        cmdObj.optJSONObject("continuationCommand")
+            ?.optString("token", "")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+
+        for (key in arrayOf("innertubeCommand", "continuationEndpoint", "command", "navigationEndpoint", "onTap")) {
+            cmdObj.optJSONObject(key)?.let { nestedObj ->
+                extractTokenFromCommand(nestedObj, depth + 1)?.let { return it }
+            }
+        }
+
+        val nestedCommands = cmdObj.optJSONObject("commandExecutorCommand")?.optJSONArray("commands")
+            ?: cmdObj.optJSONArray("commands")
+        if (nestedCommands != null) {
+            for (i in 0 until nestedCommands.length()) {
+                val inner = nestedCommands.optJSONObject(i) ?: continue
+                extractTokenFromCommand(inner, depth + 1)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractContinuationToken(obj: JSONObject?): String? {
+        if (obj == null) return null
+
+        val cir = obj.optJSONObject("continuationItemRenderer")
+        if (cir != null) {
+            extractTokenFromCommand(cir.optJSONObject("continuationEndpoint"))?.let { return it }
+            val btn = cir.optJSONObject("button")
+            extractTokenFromCommand(btn?.optJSONObject("buttonRenderer")?.optJSONObject("command"))?.let { return it }
+            extractTokenFromCommand(btn?.optJSONObject("buttonRenderer")?.optJSONObject("navigationEndpoint"))?.let { return it }
+            extractTokenFromCommand(btn?.optJSONObject("buttonViewModel")?.optJSONObject("onTap"))?.let { return it }
+        }
+
+        val civm = obj.optJSONObject("continuationItemViewModel")
+        if (civm != null) {
+            val cc = civm.optJSONObject("continuationCommand")
+            extractTokenFromCommand(cc)?.let { return it }
+            cc?.optString("token", "")?.takeIf { it.isNotBlank() }?.let { return it }
+            extractTokenFromCommand(civm.optJSONObject("continuationEndpoint"))?.let { return it }
+            extractTokenFromCommand(civm.optJSONObject("rendererContext")?.optJSONObject("commandContext")?.optJSONObject("onTap"))?.let { return it }
+            extractTokenFromCommand(civm.optJSONObject("trigger"))?.let { return it }
+        }
+
+        extractTokenFromCommand(obj.optJSONObject("continuationEndpoint"))?.let { return it }
+        obj.optJSONObject("richItemRenderer")?.optJSONObject("content")?.let { inner ->
+            extractContinuationToken(inner)?.let { return it }
+        }
+
+        return null
+    }
+
+    private fun extractContinuationsArrayToken(continuations: JSONArray?): String? {
+        if (continuations == null) return null
+        for (i in 0 until continuations.length()) {
+            val item = continuations.optJSONObject(i) ?: continue
+            item.optJSONObject("nextContinuationData")
+                ?.optString("continuation", "")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+            item.optJSONObject("nextRadioContinuationData")
+                ?.optString("continuation", "")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+            item.optJSONObject("reloadContinuationData")
+                ?.optString("continuation", "")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    private fun collectActionsArrays(actionObj: JSONObject?, out: MutableList<JSONArray>, depth: Int = 0) {
+        if (actionObj == null || depth > 5) return
+        actionObj.optJSONObject("appendContinuationItemsAction")
+            ?.optJSONArray("continuationItems")
+            ?.let { out.add(it) }
+        val reload = actionObj.optJSONObject("reloadContinuationItemsCommand")
+        if (reload != null && reload.optString("slot") != "RELOAD_CONTINUATION_SLOT_HEADER") {
+            reload.optJSONArray("continuationItems")?.let { out.add(it) }
+        }
+        val nested = actionObj.optJSONObject("commandExecutorCommand")?.optJSONArray("commands")
+        if (nested != null) {
+            for (i in 0 until nested.length()) {
+                collectActionsArrays(nested.optJSONObject(i), out, depth + 1)
+            }
+        }
+    }
+
+    private fun extractContinuationBodyItemsList(root: JSONObject): List<JSONArray> {
+        val out = mutableListOf<JSONArray>()
+        for (arrayKey in arrayOf("onResponseReceivedActions", "onResponseReceivedEndpoints")) {
+            val actions = root.optJSONArray(arrayKey) ?: continue
+            for (i in 0 until actions.length()) {
+                collectActionsArrays(actions.optJSONObject(i), out)
+            }
+        }
+        val contContents = root.optJSONObject("continuationContents")
+        if (contContents != null) {
+            for (key in arrayOf(
+                "playlistVideoListContinuation",
+                "richGridContinuation",
+                "itemSectionContinuation",
+                "musicPlaylistShelfContinuation",
+                "sectionListContinuation"
+            )) {
+                contContents.optJSONObject(key)?.optJSONArray("contents")?.let { out.add(it) }
+            }
+        }
+        return out
+    }
+
+    private fun extractContinuationBodyItems(root: JSONObject): JSONArray? =
+        extractContinuationBodyItemsList(root).firstOrNull()
+
+    private fun parseContinuationResponseTracks(
+        root: JSONObject,
+        out: MutableList<ChannelVideoItem>,
+        seen: MutableSet<String>,
+        contHolder: Array<String?>,
+        limit: Int
+    ) {
+        val lists = extractContinuationBodyItemsList(root)
+        for (arr in lists) {
+            extractCollectionTracksArray(arr, out, seen, contHolder, limit)
+            if (out.size >= limit) break
+        }
+        if (contHolder[0].isNullOrBlank()) {
+            val contContents = root.optJSONObject("continuationContents")
+            if (contContents != null) {
+                for (key in arrayOf(
+                    "playlistVideoListContinuation",
+                    "richGridContinuation",
+                    "itemSectionContinuation",
+                    "musicPlaylistShelfContinuation",
+                    "sectionListContinuation"
+                )) {
+                    val tok = extractContinuationsArrayToken(contContents.optJSONObject(key)?.optJSONArray("continuations"))
+                    if (!tok.isNullOrBlank()) {
+                        contHolder[0] = tok
+                        break
+                    }
+                }
+            }
+        }
     }
 
     private fun normalizeSortLabel(raw: String): String =
@@ -1078,12 +1510,8 @@ object YouTubeInnerTubeClient {
         var continuation: String? = null
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val contTok = obj.optJSONObject("continuationItemRenderer")
-                ?.optJSONObject("continuationEndpoint")
-                ?.optJSONObject("continuationCommand")
-                ?.optString("token", "")
-                .orEmpty()
-            if (contTok.isNotBlank()) {
+            val contTok = extractContinuationToken(obj)
+            if (!contTok.isNullOrBlank()) {
                 continuation = contTok
                 continue
             }
@@ -1108,12 +1536,8 @@ object YouTubeInnerTubeClient {
         var continuation: String? = null
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val contTok = obj.optJSONObject("continuationItemRenderer")
-                ?.optJSONObject("continuationEndpoint")
-                ?.optJSONObject("continuationCommand")
-                ?.optString("token", "")
-                .orEmpty()
-            if (contTok.isNotBlank()) {
+            val contTok = extractContinuationToken(obj)
+            if (!contTok.isNullOrBlank()) {
                 continuation = contTok
                 continue
             }
@@ -1128,18 +1552,33 @@ object YouTubeInnerTubeClient {
         return Pair(out, continuation)
     }
 
-    private fun parseVideoLockup(lv: JSONObject): ChannelVideoItem? {
-        val cmd = lv.optJSONObject("rendererContext")
+    private fun parseVideoLockup(lv: JSONObject, requirePlayablePlaylistItem: Boolean = false): ChannelVideoItem? {
+        val onTapCmd = lv.optJSONObject("rendererContext")
             ?.optJSONObject("commandContext")
             ?.optJSONObject("onTap")
-            ?.optJSONObject("innertubeCommand")
-        val id = lv.optString("contentId", "").ifBlank {
-            cmd?.optJSONObject("watchEndpoint")?.optString("videoId", "").orEmpty()
-        }
-        if (id.length != 11) return null
+        val watchId = extractVideoIdFromCommand(onTapCmd)
+        val id = lv.optString("contentId", "").trim().ifBlank { watchId }
+        if (!VIDEO_ID_REGEX.matches(id)) return null
+
+        val explicitUnplayable = (lv.has("isPlayable") && !lv.optBoolean("isPlayable", true)) ||
+            extractText(lv.opt("unplayableText")).isNotBlank() ||
+            lv.optString("playabilityStatus", "").contains("unplayable", ignoreCase = true)
+        if (requirePlayablePlaylistItem && explicitUnplayable) return null
 
         val metaVm = lv.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
-        val title = metaVm?.optJSONObject("title")?.optString("content", "").orEmpty().ifBlank { "Sin título" }
+        val titleNode = metaVm?.opt("title")
+        val rawTitle = extractText(titleNode).ifBlank {
+            (titleNode as? JSONObject)?.optJSONObject("dynamicTextViewModel")?.let { extractText(it.opt("text")) }.orEmpty()
+        }.ifBlank {
+            lv.optJSONObject("rendererContext")?.optJSONObject("accessibilityContext")?.optString("label", "").orEmpty()
+        }.trim()
+
+        if (requirePlayablePlaylistItem) {
+            if (!isValidPlaylistVideo(id, rawTitle)) return null
+        } else if (isExplicitlyUnavailableTitle(rawTitle)) {
+            return null
+        }
+        val title = rawTitle.ifBlank { if (requirePlayablePlaylistItem) "Video $id" else "Sin título" }
 
         val metaParts = mutableListOf<String>()
         val rows = metaVm?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
@@ -1165,10 +1604,25 @@ object YouTubeInnerTubeClient {
         )
     }
 
-    private fun parseVideoRenderer(v: JSONObject): ChannelVideoItem? {
-        val id = v.optString("videoId", "")
-        if (id.length != 11) return null
-        val title = extractText(v.opt("title")).ifBlank { "Sin título" }
+    private fun parseVideoRenderer(v: JSONObject, requirePlayablePlaylistItem: Boolean = false): ChannelVideoItem? {
+        val id = v.optString("videoId", "").trim()
+        if (!VIDEO_ID_REGEX.matches(id)) return null
+        if (requirePlayablePlaylistItem) {
+            // No descartar si falta el campo booleano `isPlayable`; solo descartar si es explícitamente no reproducible.
+            val explicitUnplayable = (v.has("isPlayable") && !v.optBoolean("isPlayable", true)) ||
+                extractText(v.opt("unplayableText")).isNotBlank() ||
+                v.optString("playabilityStatus", "").contains("unplayable", ignoreCase = true)
+            if (explicitUnplayable) return null
+        }
+        val rawTitle = extractText(v.opt("title")).ifBlank {
+            v.optJSONObject("title")?.optJSONObject("accessibility")?.optJSONObject("accessibilityData")?.optString("label", "").orEmpty()
+        }.trim()
+        if (requirePlayablePlaylistItem) {
+            if (!isValidPlaylistVideo(id, rawTitle)) return null
+        } else if (isExplicitlyUnavailableTitle(rawTitle)) {
+            return null
+        }
+        val title = rawTitle.ifBlank { if (requirePlayablePlaylistItem) "Video $id" else "Sin título" }
         val duration = extractText(v.opt("lengthText"))
         val views = extractText(v.opt("shortViewCountText")).ifBlank { extractText(v.opt("viewCountText")) }
         val pub = extractText(v.opt("publishedTimeText"))
@@ -1181,6 +1635,42 @@ object YouTubeInnerTubeClient {
             title = title,
             subtitle = sub,
             durationText = duration,
+            thumbnailUrl = thumb,
+            url = "https://www.youtube.com/watch?v=$id"
+        )
+    }
+
+    private fun parseMusicResponsiveListItem(m: JSONObject): ChannelVideoItem? {
+        val id = m.optJSONObject("playlistItemData")?.optString("videoId", "").orEmpty().trim()
+            .ifBlank {
+                extractVideoIdFromCommand(
+                    m.optJSONObject("overlay")?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                        ?.optJSONObject("content")?.optJSONObject("musicPlayButtonRenderer")
+                        ?.optJSONObject("playNavigationEndpoint")
+                )
+            }
+        if (!VIDEO_ID_REGEX.matches(id)) return null
+        val flex = m.optJSONArray("flexColumns")
+        val rawTitle = flex?.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.let { extractText(it.opt("text")) }
+            .orEmpty()
+            .trim()
+        if (!isValidPlaylistVideo(id, rawTitle)) return null
+        val sub = flex?.optJSONObject(1)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.let { extractText(it.opt("text")) }
+            .orEmpty()
+            .trim()
+        val thumb = pickThumbForWidth(
+            m.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails"),
+            480
+        ).ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }
+        return ChannelVideoItem(
+            id = id,
+            title = rawTitle.ifBlank { "Video $id" },
+            subtitle = sub,
+            durationText = "",
             thumbnailUrl = thumb,
             url = "https://www.youtube.com/watch?v=$id"
         )
@@ -1300,29 +1790,75 @@ object YouTubeInnerTubeClient {
         contHolder: Array<String?>,
         limit: Int
     ) {
-        val tabs = root.optJSONObject("contents")
-            ?.optJSONObject("twoColumnBrowseResultsRenderer")
-            ?.optJSONArray("tabs") ?: return
+        val contentsNode = root.optJSONObject("contents") ?: return
+        val tabs = contentsNode.optJSONObject("twoColumnBrowseResultsRenderer")?.optJSONArray("tabs")
+            ?: contentsNode.optJSONObject("singleColumnBrowseResultsRenderer")?.optJSONArray("tabs")
+            ?: return
         for (t in 0 until tabs.length()) {
             val content = tabs.optJSONObject(t)?.optJSONObject("tabRenderer")?.optJSONObject("content") ?: continue
-            val sections = content.optJSONObject("sectionListRenderer")?.optJSONArray("contents") ?: continue
+            val sectionList = content.optJSONObject("sectionListRenderer") ?: continue
+            val sections = sectionList.optJSONArray("contents") ?: continue
             for (s in 0 until sections.length()) {
-                val itemSec = sections.optJSONObject(s)?.optJSONObject("itemSectionRenderer")?.optJSONArray("contents") ?: continue
+                val secObj = sections.optJSONObject(s) ?: continue
+                val itemSec = secObj.optJSONObject("itemSectionRenderer")?.optJSONArray("contents")
+                if (itemSec == null) {
+                    if (out.isNotEmpty() && contHolder[0].isNullOrBlank()) {
+                        extractContinuationToken(secObj)?.let { contHolder[0] = it }
+                    }
+                    continue
+                }
+                val beforeTracks = out.size
                 for (c in 0 until itemSec.length()) {
                     val obj = itemSec.optJSONObject(c) ?: continue
-                    val pvl = obj.optJSONObject("playlistVideoListRenderer")?.optJSONArray("contents")
-                    if (pvl != null) {
-                        extractCollectionTracksArray(pvl, out, seen, contHolder, limit)
-                    } else {
-                        val rg = obj.optJSONObject("richGridRenderer")?.optJSONArray("contents")
-                        if (rg != null) {
-                            extractCollectionTracksArray(rg, out, seen, contHolder, limit)
-                        } else {
+                    val pvlObj = obj.optJSONObject("playlistVideoListRenderer")
+                    val rgObj = obj.optJSONObject("richGridRenderer")
+                    val mpsObj = obj.optJSONObject("musicPlaylistShelfRenderer")
+                    when {
+                        pvlObj != null -> {
+                            pvlObj.optJSONArray("contents")?.let {
+                                extractCollectionTracksArray(it, out, seen, contHolder, limit)
+                            }
+                            if (contHolder[0].isNullOrBlank()) {
+                                extractContinuationsArrayToken(pvlObj.optJSONArray("continuations"))?.let {
+                                    contHolder[0] = it
+                                }
+                            }
+                        }
+                        rgObj != null -> {
+                            rgObj.optJSONArray("contents")?.let {
+                                extractCollectionTracksArray(it, out, seen, contHolder, limit)
+                            }
+                            if (contHolder[0].isNullOrBlank()) {
+                                extractContinuationsArrayToken(rgObj.optJSONArray("continuations"))?.let {
+                                    contHolder[0] = it
+                                }
+                            }
+                        }
+                        mpsObj != null -> {
+                            mpsObj.optJSONArray("contents")?.let {
+                                extractCollectionTracksArray(it, out, seen, contHolder, limit)
+                            }
+                            if (contHolder[0].isNullOrBlank()) {
+                                extractContinuationsArrayToken(mpsObj.optJSONArray("continuations"))?.let {
+                                    contHolder[0] = it
+                                }
+                            }
+                        }
+                        else -> {
                             extractCollectionTracksArray(itemSec, out, seen, contHolder, limit)
                             break
                         }
                     }
                     if (out.size >= limit) return
+                }
+                // Si esta sección aportó pistas de la playlist, evitar que secciones de recomendaciones posteriores sobrescriban el token.
+                if (out.size > beforeTracks && !contHolder[0].isNullOrBlank()) {
+                    return
+                }
+            }
+            if (contHolder[0].isNullOrBlank()) {
+                extractContinuationsArrayToken(sectionList.optJSONArray("continuations"))?.let {
+                    contHolder[0] = it
                 }
             }
         }
@@ -1333,31 +1869,63 @@ object YouTubeInnerTubeClient {
         out: MutableList<ChannelVideoItem>,
         seen: MutableSet<String>,
         contHolder: Array<String?>,
-        limit: Int
+        limit: Int,
+        depth: Int = 0
     ) {
+        if (depth > 6) return
         for (i in 0 until arr.length()) {
-            if (out.size >= limit) return
             val obj = arr.optJSONObject(i) ?: continue
-            val contTok = obj.optJSONObject("continuationItemRenderer")
-                ?.optJSONObject("continuationEndpoint")
-                ?.optJSONObject("continuationCommand")
-                ?.optString("token", "")
-                .orEmpty()
-            if (contTok.isNotBlank()) {
+            if (obj.has("shelfRenderer")) continue
+
+            val contTok = extractContinuationToken(obj)
+            if (!contTok.isNullOrBlank()) {
                 contHolder[0] = contTok
                 continue
             }
-            val content = obj.optJSONObject("richItemRenderer")?.optJSONObject("content") ?: obj
+
+            // Soportar contenedores anidados en respuestas de continuación (itemSectionRenderer, playlistVideoListRenderer, richGridRenderer, etc.)
+            val nestedRenderer = obj.optJSONObject("playlistVideoListRenderer")
+                ?: obj.optJSONObject("richGridRenderer")
+                ?: obj.optJSONObject("musicPlaylistShelfRenderer")
+                ?: obj.optJSONObject("itemSectionRenderer")
+            if (nestedRenderer != null) {
+                nestedRenderer.optJSONArray("contents")?.let {
+                    extractCollectionTracksArray(it, out, seen, contHolder, limit, depth + 1)
+                }
+                if (contHolder[0].isNullOrBlank()) {
+                    extractContinuationsArrayToken(nestedRenderer.optJSONArray("continuations"))?.let {
+                        contHolder[0] = it
+                    }
+                }
+                continue
+            }
+
+            if (out.size >= limit) continue
+            val content = obj.optJSONObject("richItemRenderer")?.optJSONObject("content")
+                ?: obj.optJSONObject("richSectionRenderer")?.optJSONObject("content")
+                ?: obj
+
             val pvr = content.optJSONObject("playlistVideoRenderer")
+                ?: content.optJSONObject("playlistPanelVideoRenderer")
+                ?: content.optJSONObject("gridVideoRenderer")
+                ?: content.optJSONObject("videoRenderer")
+                ?: content.optJSONObject("compactVideoRenderer")
             if (pvr != null) {
-                parseVideoRenderer(pvr)?.let { v ->
+                parseVideoRenderer(pvr, requirePlayablePlaylistItem = true)?.let { v ->
                     if (seen.add(v.id)) out.add(v)
                 }
                 continue
             }
             val lv = content.optJSONObject("lockupViewModel")
             if (lv != null) {
-                parseVideoLockup(lv)?.let { v ->
+                parseVideoLockup(lv, requirePlayablePlaylistItem = true)?.let { v ->
+                    if (seen.add(v.id)) out.add(v)
+                }
+                continue
+            }
+            val mrli = content.optJSONObject("musicResponsiveListItemRenderer")
+            if (mrli != null) {
+                parseMusicResponsiveListItem(mrli)?.let { v ->
                     if (seen.add(v.id)) out.add(v)
                 }
                 continue
@@ -1365,10 +1933,10 @@ object YouTubeInnerTubeClient {
             val slv = content.optJSONObject("shortsLockupViewModel")
             if (slv != null) {
                 val rwe = slv.optJSONObject("onTap")?.optJSONObject("innertubeCommand")?.optJSONObject("reelWatchEndpoint")
-                val vid = rwe?.optString("videoId", "").orEmpty()
-                if (vid.length == 11 && seen.add(vid)) {
-                    val rawA11y = slv.optString("accessibilityText", "")
-                    val title = rawA11y.substringBefore(",").trim().ifBlank { "Short" }
+                val vid = rwe?.optString("videoId", "").orEmpty().trim()
+                val rawA11y = slv.optString("accessibilityText", "")
+                val title = rawA11y.substringBefore(",").trim().ifBlank { "Short" }
+                if (isValidPlaylistVideo(vid, title) && seen.add(vid)) {
                     val thumb = pickThumbForWidth(rwe?.optJSONObject("thumbnail")?.optJSONArray("thumbnails"), 480)
                         .ifBlank { "https://i.ytimg.com/vi/$vid/hqdefault.jpg" }
                     out.add(ChannelVideoItem(vid, title, "Short", "", thumb, "https://www.youtube.com/watch?v=$vid"))

@@ -84,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     
     private lateinit var mainLayout: CoordinatorLayout
     private lateinit var waveBackgroundView: WaveMeshGradientView
+    private lateinit var cavaBackgroundView: AudioCavaBackgroundView
     private lateinit var tabScrollView: SwipePagingScrollView
     private lateinit var pagesContainer: LinearLayout
     
@@ -150,6 +151,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnLoopIcon: ImageView
     private lateinit var dotLoop: View
     private lateinit var btnTvModeToolbar: ImageButton
+    private lateinit var btnDownloadStream: ImageButton
     private lateinit var btnQueueInPlayer: ImageButton
     private lateinit var btnAddToPlaylist: Button
     private lateinit var btnPlayerOptions: ImageButton
@@ -163,7 +165,10 @@ class MainActivity : AppCompatActivity() {
     private var shufflePillDrawable: GradientDrawable? = null
     private var loopPillDrawable: GradientDrawable? = null
     private var tvToolbarPillDrawable: GradientDrawable? = null
+    private var downloadToolbarPillDrawable: GradientDrawable? = null
     private var queueToolbarPillDrawable: GradientDrawable? = null
+    private val activeQuickDownloadKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private var quickDownloadCheckJob: kotlinx.coroutines.Job? = null
     private var addPlaylistPillDrawable: FrostedGlassDrawable? = null
     private var playerOptionsPillDrawable: FrostedGlassDrawable? = null
     private var bottomNavDrawable: FrostedGlassDrawable? = null
@@ -214,6 +219,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeSearchCollapsibleContainer: FrameLayout
     private var isHomeSearchExpanded: Boolean = false
     private var lastPendingDownloadsCount: Int = 0
+    private var prevPendingDownloadsCount: Int = -1
+    private var lastQueueStatusUiMs: Long = 0L
+    private var lastRenderedBarState: DownloadBarUiState? = null
+    private var coverLibraryRefreshJob: kotlinx.coroutines.Job? = null
+    private var lastLibraryUiRefreshMs: Long = 0L
 
     private var musicService: MusicPlaybackService? = null
     private var isServiceBound: Boolean = false
@@ -234,9 +244,32 @@ class MainActivity : AppCompatActivity() {
     private var isCrossfadeEnabled: Boolean = false
     private var mapPlaylists: MutableMap<String, List<String>> = mutableMapOf()
     private var dynamicThemeMode: DynamicThemeMode = DynamicThemeMode.DARK
+    private var isCustomThemeMode: Boolean = false
     private val isDynamicThemeEnabled: Boolean get() = dynamicThemeMode.isDynamic
     private var lastAppliedGlassDark: Boolean? = null
     private var savedStaticTheme: ThemeColors? = null
+    private var pendingCavaPermissionCallback: ((Boolean) -> Unit)? = null
+    private val reqCodeCavaAudio = 1002
+
+    private val spectrumListener = object : AudioSpectrumBus.StateListener {
+        override fun onSpectrumPlaybackStateChanged(isPlaying: Boolean) = Unit
+        override fun onEnergyUpdate(bassNorm: Float, midNorm: Float) {
+            val apply = {
+                if (::imgVinyl.isInitialized &&
+                    RellyAppearanceConfig.backgroundAnimationMode == BackgroundAnimationMode.CAVA &&
+                    musicService?.isSpectrumVisualizerActive() == true
+                ) {
+                    imgVinyl.beatPulse = bassNorm
+                    imgVinyl.midPulse = midNorm
+                }
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                apply()
+            } else {
+                handler.post(apply)
+            }
+        }
+    }
 
     private lateinit var coverArtManager: CoverArtManager
     private lateinit var usageStatsManager: UsageStatsManager
@@ -253,6 +286,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtDownloadProgressPercent: TextView
     private lateinit var wavyDownloadBar: WavyDownloadProgressView
     private var isDownloadBannerVisible: Boolean = false
+    private var lastDownloadBarContextKey: String = ""
     private lateinit var homePlaylistsSlot: FrameLayout
     private lateinit var homeRecommendationsSlot: FrameLayout
     private lateinit var homeArtistsSlot: FrameLayout
@@ -294,6 +328,7 @@ class MainActivity : AppCompatActivity() {
 
             val isStream = songPath.startsWith("LIVE_STREAM|") || songPath.startsWith("PENDING_YT|")
             syncCurrentTrackFavoriteButton()
+            refreshQuickDownloadButtonVisibility()
 
             if (::nowPlayingSheet.isInitialized) {
                 val playing = musicService?.isPlaying() == true
@@ -450,6 +485,7 @@ class MainActivity : AppCompatActivity() {
             playlistActual = newList
             this@MainActivity.currentIndex = currentIndex
             if (::queueAdapter.isInitialized) queueAdapter.updateList(playlistActual) else precargarCaratulasCola(playlistActual)
+            refreshQuickDownloadButtonVisibility()
         }
 
         override fun onPlayerStopped() {
@@ -477,6 +513,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (isTvMode) loadVideoForCurrentTrack()
             if (::queueAdapter.isInitialized) queueAdapter.updateList(playlistActual) else precargarCaratulasCola(playlistActual)
+            refreshQuickDownloadButtonVisibility()
         }
     }
 
@@ -487,9 +524,11 @@ class MainActivity : AppCompatActivity() {
                 isServiceBound = true
                 srv.isCrossfadeEnabled = isCrossfadeEnabled
                 srv.isLooping = isLooping
+                srv.applyEqualizerSettingsFromPrefs()
                 isSyncingFromServiceBind = true
                 srv.setPlaybackListener(playbackListener)
                 isSyncingFromServiceBind = false
+                srv.syncSpectrumVisualizerState()
 
                 if (pendingPlayRequest) {
                     pendingPlayRequest = false
@@ -501,6 +540,7 @@ class MainActivity : AppCompatActivity() {
                     playbackListener.onPlaybackStateChanged(srv.isPlaying())
                     val dur = srv.getDuration()
                     if (dur > 0) playbackListener.onDurationReady(dur)
+                    refreshQuickDownloadButtonVisibility()
                 }
             }
         }
@@ -528,9 +568,6 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             permsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            permsToRequest.add(Manifest.permission.RECORD_AUDIO)
-        }
         if (permsToRequest.isNotEmpty()) {
             requestPermissions(permsToRequest.toTypedArray(), 1)
         }
@@ -553,15 +590,22 @@ class MainActivity : AppCompatActivity() {
         else { window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION }
         window.statusBarColor = Color.TRANSPARENT; window.navigationBarColor = Color.TRANSPARENT
         prefs = getSharedPreferences("SDM_SESSION", Context.MODE_PRIVATE)
+        RellyAppearanceConfig.loadFromPrefs(prefs)
         isCrossfadeEnabled = prefs.getBoolean("CROSSFADE", false)
         isAutoDownloadVideoEnabled = prefs.getBoolean("AUTO_DOWNLOAD_VIDEO", true)
         isStreamOnlyEnabled = prefs.getBoolean("STREAM_ONLY_MODE", false)
         val savedThemeName = prefs.getString("APP_THEME", DynamicThemeMode.DARK.prefKey) ?: DynamicThemeMode.DARK.prefKey
-        dynamicThemeMode = DynamicThemeMode.fromPref(savedThemeName)
-        currentTheme = if (dynamicThemeMode.isDynamic) {
-            buildDynamicThemeColors(Color.parseColor("#D50000"), Color.parseColor("#880E4F"), dynamicThemeMode.forcedDark)
-        } else {
-            THEMES[savedThemeName] ?: THEMES["Blanco con rojo"]!!
+        isCustomThemeMode = savedThemeName == RellyAppearanceConfig.CUSTOM_THEME_PREF_KEY
+        dynamicThemeMode = if (isCustomThemeMode) DynamicThemeMode.OFF else DynamicThemeMode.fromPref(savedThemeName)
+        currentTheme = when {
+            isCustomThemeMode -> buildCustomThemeColors(
+                prefs.getInt(RellyAppearanceConfig.PREF_CUSTOM_BG_COLOR, RellyAppearanceConfig.DEFAULT_CUSTOM_BG_COLOR),
+                prefs.getInt(RellyAppearanceConfig.PREF_CUSTOM_ACCENT_COLOR, RellyAppearanceConfig.DEFAULT_CUSTOM_ACCENT_COLOR)
+            )
+            dynamicThemeMode.isDynamic ->
+                buildDynamicThemeColors(Color.parseColor("#D50000"), Color.parseColor("#880E4F"), dynamicThemeMode.forcedDark)
+            else ->
+                THEMES[savedThemeName] ?: THEMES["Blanco con rojo"]!!
         }
 
         val statusResId = resources.getIdentifier("status_bar_height", "dimen", "android")
@@ -573,7 +617,12 @@ class MainActivity : AppCompatActivity() {
 
         mainLayout = CoordinatorLayout(this)
         waveBackgroundView = WaveMeshGradientView(this).apply { theme = currentTheme }
+        cavaBackgroundView = AudioCavaBackgroundView(this).apply { theme = currentTheme }
+        AudioSpectrumBus.addListener(cavaBackgroundView)
+        AudioSpectrumBus.addListener(spectrumListener)
         mainLayout.addView(waveBackgroundView, CoordinatorLayout.LayoutParams(CoordinatorLayout.LayoutParams.MATCH_PARENT, CoordinatorLayout.LayoutParams.MATCH_PARENT))
+        mainLayout.addView(cavaBackgroundView, CoordinatorLayout.LayoutParams(CoordinatorLayout.LayoutParams.MATCH_PARENT, CoordinatorLayout.LayoutParams.MATCH_PARENT))
+        syncBackgroundAnimationViews()
         
         crearPantallaReproductor()
         updateUIColors(currentTheme)
@@ -594,15 +643,17 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             viewModel.playlists.collect { playlists ->
                 val tempMap = playlists.filterKeys { !it.startsWith(".") }.toMutableMap()
-                val fRecien = java.io.File(getExternalFilesDir(null), "Base-Musica/Recien agregados")
-                if (fRecien.exists() && !tempMap.containsKey("Recien agregados")) {
-                    tempMap["Recien agregados"] = emptyList()
+                val fRecien = MusicRepository.getRecentDownloadsFolder(this@MainActivity, createIfMissing = false)
+                if (fRecien.exists() && !tempMap.containsKey(MusicRepository.RECENT_PLAYLIST_NAME)) {
+                    tempMap[MusicRepository.RECENT_PLAYLIST_NAME] = emptyList()
                 }
                 val activeFolder = viewModel.downloadBarState.value.folderName
                 if (activeFolder.isNotBlank() && !activeFolder.startsWith(".") && !tempMap.containsKey(activeFolder)) {
                     tempMap[activeFolder] = emptyList()
                 }
                 mapPlaylists = tempMap
+                refreshQuickDownloadButtonVisibility()
+                lastLibraryUiRefreshMs = SystemClock.elapsedRealtime()
                 renderizarListaDeCarpetas()
                 playlistsController.invalidateLibraryCache()
                 refreshHomeSections()
@@ -761,40 +812,102 @@ class MainActivity : AppCompatActivity() {
                     if (qIdx >= 0) queueAdapter.notifyItemChanged(qIdx)
                 }
                 playlistsController.invalidateLibraryCache()
-                refreshHomeSections()
-                renderizarListaDeCarpetas()
+                if (lastPendingDownloadsCount > 0) {
+                    if (coverLibraryRefreshJob?.isActive != true) {
+                        coverLibraryRefreshJob = lifecycleScope.launch {
+                            kotlinx.coroutines.delay(1800L)
+                            if (SystemClock.elapsedRealtime() - lastLibraryUiRefreshMs >= 1500L) {
+                                lastLibraryUiRefreshMs = SystemClock.elapsedRealtime()
+                                refreshHomeSections()
+                                renderizarListaDeCarpetas()
+                            }
+                        }
+                    }
+                } else {
+                    coverLibraryRefreshJob?.cancel()
+                    coverLibraryRefreshJob = null
+                    lastLibraryUiRefreshMs = SystemClock.elapsedRealtime()
+                    refreshHomeSections()
+                    renderizarListaDeCarpetas()
+                }
             }
         }
 
         lifecycleScope.launch {
             viewModel.downloadBarState.collect { state ->
                 if (!::downloadProgressBanner.isInitialized) return@collect
+                val prev = lastRenderedBarState
+                if (prev == state) return@collect
+                lastRenderedBarState = state
+
                 if (!state.visible) {
-                    isDownloadBannerVisible = false
-                    downloadProgressBanner.visibility = View.GONE
-                    wavyDownloadBar.reset()
-                    applyTopBannerContentSpacing(false)
+                    if (isDownloadBannerVisible) {
+                        isDownloadBannerVisible = false
+                        lastDownloadBarContextKey = ""
+                        downloadProgressBanner.visibility = View.GONE
+                        wavyDownloadBar.reset()
+                        applyTopBannerContentSpacing(false)
+                    }
                 } else {
-                    isDownloadBannerVisible = true
-                    downloadProgressBanner.visibility = View.VISIBLE
-                    applyTopBannerContentSpacing(true)
+                    if (!isDownloadBannerVisible) {
+                        isDownloadBannerVisible = true
+                        downloadProgressBanner.visibility = View.VISIBLE
+                        applyTopBannerContentSpacing(true)
+                    }
+                    val contextKey = "${state.folderName}|${state.totalTracks}"
+                    val contextChanged = contextKey != lastDownloadBarContextKey
+                    lastDownloadBarContextKey = contextKey
+                    val hasPlaylistCounter = state.totalTracks > 1 && state.currentTrack > 0
                     if (state.indeterminate) {
-                        txtDownloadProgressStatus.text = "Preparando..."
-                        txtDownloadProgressFolder.text = state.folderName
-                        txtDownloadProgressFolder.visibility = if (state.folderName.isNotBlank()) View.VISIBLE else View.GONE
-                        txtDownloadProgressPercent.visibility = View.GONE
-                        wavyDownloadBar.setIndeterminate()
+                        val statusStr = if (hasPlaylistCounter) {
+                            "Preparando ${state.currentTrack} / ${state.totalTracks}"
+                        } else {
+                            "Preparando..."
+                        }
+                        if (txtDownloadProgressStatus.text.toString() != statusStr) {
+                            txtDownloadProgressStatus.text = statusStr
+                        }
+                        if (txtDownloadProgressFolder.text.toString() != state.folderName) {
+                            txtDownloadProgressFolder.text = state.folderName
+                        }
+                        val folderVis = if (state.folderName.isNotBlank()) View.VISIBLE else View.GONE
+                        if (txtDownloadProgressFolder.visibility != folderVis) {
+                            txtDownloadProgressFolder.visibility = folderVis
+                        }
+                        if (txtDownloadProgressPercent.visibility != View.GONE) {
+                            txtDownloadProgressPercent.visibility = View.GONE
+                        }
+                        if (prev == null || !prev.visible || !prev.indeterminate || contextChanged) {
+                            wavyDownloadBar.setIndeterminate()
+                        }
                     } else {
                         val pct = state.progressPercent.coerceIn(0, 100)
-                        txtDownloadProgressStatus.text = if (state.folderName.isNotBlank()) {
-                            "Descargando · ${state.folderName}"
+                        val labelPrefix = if (hasPlaylistCounter) {
+                            "Descargando ${state.currentTrack} / ${state.totalTracks}"
                         } else {
-                            "Descargando..."
+                            "Descargando"
                         }
-                        txtDownloadProgressFolder.visibility = View.GONE
-                        txtDownloadProgressPercent.visibility = View.VISIBLE
-                        txtDownloadProgressPercent.text = "${pct}%"
-                        wavyDownloadBar.setProgressPercent(pct)
+                        val statusStr = if (state.folderName.isNotBlank()) {
+                            "$labelPrefix · ${state.folderName}"
+                        } else {
+                            if (hasPlaylistCounter) labelPrefix else "Descargando..."
+                        }
+                        if (txtDownloadProgressStatus.text.toString() != statusStr) {
+                            txtDownloadProgressStatus.text = statusStr
+                        }
+                        if (txtDownloadProgressFolder.visibility != View.GONE) {
+                            txtDownloadProgressFolder.visibility = View.GONE
+                        }
+                        if (txtDownloadProgressPercent.visibility != View.VISIBLE) {
+                            txtDownloadProgressPercent.visibility = View.VISIBLE
+                        }
+                        val pctStr = "${pct}%"
+                        if (txtDownloadProgressPercent.text.toString() != pctStr) {
+                            txtDownloadProgressPercent.text = pctStr
+                        }
+                        if (prev == null || !prev.visible || prev.indeterminate || prev.progressPercent != pct || contextChanged) {
+                            wavyDownloadBar.setProgressPercent(pct, allowDecrease = contextChanged)
+                        }
                     }
                 }
             }
@@ -822,20 +935,47 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             viewModel.pendingDownloadsCount.collect { count ->
+                val prevCount = prevPendingDownloadsCount
+                prevPendingDownloadsCount = count
                 lastPendingDownloadsCount = count
                 if (::txtDownloadQueueStatus.isInitialized) {
                     if (count > 0) {
-                        txtDownloadQueueStatus.visibility = View.VISIBLE
-                        txtDownloadQueueStatus.text = "Descargando $count canciones en segundo plano"
-                        if (::txtHomeSearchToggleLabel.isInitialized && !isHomeSearchExpanded) {
-                            txtHomeSearchToggleLabel.text = "Buscar o descargar... ($count en cola)"
+                        if (prevCount > count) {
+                            viewModel.requestDebouncedLocalMusicRefresh(1800L)
+                        }
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val shouldUpdateText = prevCount <= 0 || (nowMs - lastQueueStatusUiMs >= 220L)
+                        if (shouldUpdateText) {
+                            lastQueueStatusUiMs = nowMs
+                            if (txtDownloadQueueStatus.visibility != View.VISIBLE) {
+                                txtDownloadQueueStatus.visibility = View.VISIBLE
+                            }
+                            val statusText = "Descargando $count canciones en segundo plano"
+                            if (txtDownloadQueueStatus.text.toString() != statusText) {
+                                txtDownloadQueueStatus.text = statusText
+                            }
+                            if (::txtHomeSearchToggleLabel.isInitialized && !isHomeSearchExpanded) {
+                                val toggleText = "Buscar o descargar... ($count en cola)"
+                                if (txtHomeSearchToggleLabel.text.toString() != toggleText) {
+                                    txtHomeSearchToggleLabel.text = toggleText
+                                }
+                            }
                         }
                     } else {
-                        txtDownloadQueueStatus.visibility = View.GONE
-                        if (::txtHomeSearchToggleLabel.isInitialized && !isHomeSearchExpanded) {
-                            txtHomeSearchToggleLabel.text = "Buscar canción o descargar playlist..."
+                        coverLibraryRefreshJob?.cancel()
+                        coverLibraryRefreshJob = null
+                        if (txtDownloadQueueStatus.visibility != View.GONE) {
+                            txtDownloadQueueStatus.visibility = View.GONE
                         }
-                        viewModel.loadLocalMusic()
+                        if (::txtHomeSearchToggleLabel.isInitialized && !isHomeSearchExpanded) {
+                            val idleLabel = "Buscar canción o descargar playlist..."
+                            if (txtHomeSearchToggleLabel.text.toString() != idleLabel) {
+                                txtHomeSearchToggleLabel.text = idleLabel
+                            }
+                        }
+                        if (prevCount > 0) {
+                            viewModel.loadLocalMusic()
+                        }
                     }
                 }
             }
@@ -902,8 +1042,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncBackgroundAnimationViews() {
+        val mode = RellyAppearanceConfig.backgroundAnimationMode
+        if (::waveBackgroundView.isInitialized) {
+            waveBackgroundView.visibility = if (mode == BackgroundAnimationMode.CAVA) View.GONE else View.VISIBLE
+            waveBackgroundView.animationsEnabled = (mode == BackgroundAnimationMode.WAVES)
+        }
+        if (::cavaBackgroundView.isInitialized) {
+            cavaBackgroundView.visibility = if (mode == BackgroundAnimationMode.CAVA) View.VISIBLE else View.GONE
+        }
+    }
+
     private fun updateLiveThemeColors(t: ThemeColors) {
         waveBackgroundView.theme = t
+        if (::cavaBackgroundView.isInitialized) cavaBackgroundView.theme = t
         artistChannelControllerInstance?.applyTheme(t)
         applyDownloadBannerTheme(t, polarityChanged = lastAppliedGlassDark != t.isDark)
 
@@ -945,6 +1097,7 @@ class MainActivity : AppCompatActivity() {
         lastAppliedGlassDark = t.isDark
         if (polarityChanged) applySystemBarsPolarity(t.isDark)
         waveBackgroundView.theme = t
+        if (::cavaBackgroundView.isInitialized) cavaBackgroundView.theme = t
         artistChannelControllerInstance?.applyTheme(t)
         updateExpressivePlayerTheme(t)
         updateFypAndLyricsTheme(t)
@@ -1135,6 +1288,7 @@ class MainActivity : AppCompatActivity() {
         updateLoopToolbarButton(t)
         btnFavRadial.themeColors = t
         updateTvToolbarButton(t)
+        updateQuickDownloadToolbarButton(t)
         updateQueueInPlayerButton(t)
 
         // Acciones secundarias debajo de la barra flotante (planas neutras)
@@ -1385,6 +1539,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         imgVinyl = VinylDiskView(this).apply {
+            spinEnabled = RellyAppearanceConfig.vinylSpinEnabled
             layoutParams = FrameLayout.LayoutParams(vinylSize, vinylSize, Gravity.CENTER)
             setOnClickListener { toggleVinylTvMode() }
         }
@@ -1769,6 +1924,7 @@ class MainActivity : AppCompatActivity() {
         shufflePillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
         loopPillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
         tvToolbarPillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
+        downloadToolbarPillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
         queueToolbarPillDrawable = GradientDrawable().apply { cornerRadius = pillCorner }
 
         btnShuffle = ImageButton(this).apply {
@@ -1847,6 +2003,20 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleVinylTvMode() }
         }
 
+        btnDownloadStream = ImageButton(this).apply {
+            contentDescription = "Descargar en Recientes"
+            setImageResource(R.drawable.ic_m3_download)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = downloadToolbarPillDrawable
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+            visibility = View.GONE
+            attachElasticPressFeedback(pressedScale = 0.90f)
+            setOnClickListener { handleQuickDownloadCurrentStream() }
+        }
+
         btnQueueInPlayer = ImageButton(this).apply {
             contentDescription = "Cola y opciones"
             setImageResource(R.drawable.ic_m3_queue)
@@ -1872,6 +2042,7 @@ class MainActivity : AppCompatActivity() {
         floatingToolbar.addView(wrapLoop)
         floatingToolbar.addView(btnFavRadial)
         floatingToolbar.addView(btnTvModeToolbar)
+        floatingToolbar.addView(btnDownloadStream)
         floatingToolbar.addView(btnQueueInPlayer)
 
         addPlaylistPillDrawable = FrostedGlassDrawable().apply { cornerRadius = dp(22).toFloat() }
@@ -2537,6 +2708,7 @@ class MainActivity : AppCompatActivity() {
                     if (::txtTitle.isInitialized) {
                         txtTitle.isSelected = true
                     }
+                    refreshQuickDownloadButtonVisibility()
                     refreshLyricsHighlight(forceScroll = false)
                     lyricsController.updateSyncLoopState()
                 }
@@ -2959,9 +3131,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
-            musicService?.isPlaying() == true
-        ) {
+        val audioGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (requestCode == reqCodeCavaAudio) {
+            val cb = pendingCavaPermissionCallback
+            pendingCavaPermissionCallback = null
+            cb?.invoke(audioGranted)
+            if (audioGranted) {
+                musicService?.syncSpectrumVisualizerState()
+            }
+            return
+        }
+        if (audioGranted && musicService?.isPlaying() == true) {
             startAudioVisualizer()
         }
     }
@@ -3047,6 +3227,10 @@ class MainActivity : AppCompatActivity() {
         flushPendingListenTime()
         lastListenTickRealtimeMs = 0L
         super.onDestroy()
+        if (::cavaBackgroundView.isInitialized) {
+            AudioSpectrumBus.removeListener(cavaBackgroundView)
+        }
+        AudioSpectrumBus.removeListener(spectrumListener)
         shufflePulseAnimator?.cancel()
         liveThemeAnimator?.cancel()
         stopAudioVisualizer()
@@ -3099,9 +3283,11 @@ class MainActivity : AppCompatActivity() {
         }
         if (::nowPlayingSheet.isInitialized) {
             val sheetTop = if (bannerVisible) dp(6) else (statusBarTopInsetPx + dp(8))
-            nowPlayingSheet.topInsetPx = sheetTop
-            nowPlayingSheet.expandedRoot.setPadding(0, dp(8), 0, 0)
-            nowPlayingSheet.requestLayout()
+            if (nowPlayingSheet.topInsetPx != sheetTop) {
+                nowPlayingSheet.topInsetPx = sheetTop
+                nowPlayingSheet.expandedRoot.setPadding(0, dp(8), 0, 0)
+                nowPlayingSheet.requestLayout()
+            }
         }
         artistChannelOverlay?.setPadding(0, 0, 0, 0)
         artistChannelControllerInstance?.updateTopInset(if (bannerVisible) dp(6) else statusBarTopInsetPx)
@@ -3209,6 +3395,7 @@ class MainActivity : AppCompatActivity() {
         }
         nowPlayingSheet.setDragHandleColor(ColorUtils.setAlphaComponent(primaryInk, 96))
         updateQueueInPlayerButton(t)
+        updateQuickDownloadToolbarButton(t)
     }
 
     private fun updateQueueInPlayerButton(t: ThemeColors) {
@@ -3223,6 +3410,107 @@ class MainActivity : AppCompatActivity() {
             btnQueueInPlayer.setColorFilter(inactiveIconColor)
         }
         btnQueueInPlayer.invalidate()
+    }
+
+    private fun updateQuickDownloadToolbarButton(t: ThemeColors) {
+        if (!::btnDownloadStream.isInitialized) return
+        downloadToolbarPillDrawable?.apply {
+            setColor(Color.TRANSPARENT)
+            setStroke(0, Color.TRANSPARENT)
+        }
+        btnDownloadStream.setColorFilter(neutralPrimaryInk(t))
+        val currentKey = extractStreamTrackInfo(playlistActual.getOrNull(currentIndex))
+            ?.let { it.first.ifBlank { it.second } }
+        val isDownloading = currentKey != null && activeQuickDownloadKeys.contains(currentKey)
+        btnDownloadStream.isEnabled = !isDownloading
+        btnDownloadStream.alpha = if (isDownloading) 0.42f else 1f
+        btnDownloadStream.invalidate()
+    }
+
+    private fun extractStreamTrackInfo(songPath: String?): Triple<String, String, String>? {
+        if (songPath.isNullOrBlank()) return null
+        if (!songPath.startsWith("LIVE_STREAM|") && !songPath.startsWith("PENDING_YT|")) return null
+        val parts = songPath.split("|")
+        val rawTitle = parts.getOrNull(2).orEmpty().replace("_", " ").trim()
+        val rawUrl = parts.getOrNull(4).orEmpty().trim()
+        val vid = when {
+            songPath.startsWith("PENDING_YT|") -> parts.getOrNull(1).orEmpty().trim()
+                .ifBlank { FastAudioStreamCache.extractVideoId(rawUrl) }
+            else -> FastAudioStreamCache.extractVideoId(rawUrl)
+        }
+        val ytUrl = rawUrl.ifBlank {
+            if (vid.isNotBlank()) "https://www.youtube.com/watch?v=$vid" else ""
+        }
+        if (vid.isBlank() && ytUrl.isBlank()) return null
+        return Triple(vid, ytUrl, rawTitle)
+    }
+
+    private fun refreshQuickDownloadButtonVisibility() {
+        if (!::btnDownloadStream.isInitialized) return
+        quickDownloadCheckJob?.cancel()
+
+        val songPath = playlistActual.getOrNull(currentIndex)
+        val streamInfo = extractStreamTrackInfo(songPath)
+        if (streamInfo == null) {
+            btnDownloadStream.visibility = View.GONE
+            return
+        }
+
+        val (vid, ytUrl, rawTitle) = streamInfo
+        val trackKey = vid.ifBlank { ytUrl }
+        if (activeQuickDownloadKeys.contains(trackKey)) {
+            btnDownloadStream.visibility = View.VISIBLE
+            updateQuickDownloadToolbarButton(currentTheme)
+            return
+        }
+        updateQuickDownloadToolbarButton(currentTheme)
+
+        quickDownloadCheckJob = lifecycleScope.launch(Dispatchers.IO) {
+            val alreadyOffline = MusicRepository.isVideoDownloadedOffline(
+                context = this@MainActivity,
+                videoId = vid,
+                title = rawTitle
+            )
+            withContext(Dispatchers.Main) {
+                if (playlistActual.getOrNull(currentIndex) != songPath) return@withContext
+                if (alreadyOffline) {
+                    btnDownloadStream.visibility = View.GONE
+                } else {
+                    btnDownloadStream.visibility = View.VISIBLE
+                    updateQuickDownloadToolbarButton(currentTheme)
+                }
+            }
+        }
+    }
+
+    private fun handleQuickDownloadCurrentStream() {
+        val songPath = playlistActual.getOrNull(currentIndex) ?: return
+        val streamInfo = extractStreamTrackInfo(songPath) ?: run {
+            refreshQuickDownloadButtonVisibility()
+            return
+        }
+        val (vid, ytUrl, rawTitle) = streamInfo
+        if (ytUrl.isBlank()) return
+        val trackKey = vid.ifBlank { ytUrl }
+        if (!activeQuickDownloadKeys.add(trackKey)) return
+
+        updateQuickDownloadToolbarButton(currentTheme)
+        val recentFolder = MusicRepository.getRecentDownloadsFolder(this, createIfMissing = true)
+        viewModel.downloadSingleTrack(
+            url = ytUrl,
+            playlistName = MusicRepository.RECENT_PLAYLIST_NAME,
+            titleHint = rawTitle.ifBlank { null }
+        ) { success ->
+            activeQuickDownloadKeys.remove(trackKey)
+            if (success) {
+                autoDownloadMatchingVideo(ytUrl, recentFolder)
+                viewModel.loadLocalMusic()
+                Toast.makeText(this@MainActivity, "Descargada en Recientes", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@MainActivity, "Error al descargar canción", Toast.LENGTH_SHORT).show()
+            }
+            refreshQuickDownloadButtonVisibility()
+        }
     }
 
 
@@ -3316,12 +3604,11 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             getCurrentPlayingPath = { playlistActual.getOrNull(currentIndex) },
-            onDownloadTrack = { ytUrl, _ ->
+            onDownloadTrack = { ytUrl, trackTitle ->
                 Toast.makeText(this, "Iniciando descarga...", Toast.LENGTH_SHORT).show()
-                val destFolder = File(getExternalFilesDir(null), "Base-Musica/Recien agregados")
-                if (!destFolder.exists()) destFolder.mkdirs()
+                val destFolder = MusicRepository.getRecentDownloadsFolder(this, createIfMissing = true)
                 viewModel.loadLocalMusic()
-                viewModel.downloadSingleTrack(ytUrl, "Recien agregados") { success ->
+                viewModel.downloadSingleTrack(ytUrl, MusicRepository.RECENT_PLAYLIST_NAME, trackTitle.ifBlank { null }) { success ->
                     if (success) {
                         autoDownloadMatchingVideo(ytUrl, destFolder)
                         Toast.makeText(this, "¡Descarga completa!", Toast.LENGTH_SHORT).show()
@@ -3709,8 +3996,54 @@ class MainActivity : AppCompatActivity() {
             onRefreshDynamicTheme = { bmp ->
                 if (isDynamicThemeEnabled) extraerTemaDinamicoDeCaratula(bmp)
             },
+            isCustomThemeActive = { isCustomThemeMode },
+            setCustomThemeActive = { active -> isCustomThemeMode = active },
+            onContainerOpacityChanged = { _ -> refreshContainerOpacityLive() },
+            onBackgroundAnimationModeChanged = { mode ->
+                syncBackgroundAnimationViews()
+                artistChannelControllerInstance?.syncBackgroundAnimationMode()
+                if (mode == BackgroundAnimationMode.CAVA) {
+                    tvController.stopAudioVisualizer()
+                    musicService?.syncSpectrumVisualizerState()
+                } else {
+                    musicService?.syncSpectrumVisualizerState()
+                    if (mode == BackgroundAnimationMode.WAVES && musicService?.isPlaying() == true) {
+                        startAudioVisualizer()
+                    }
+                }
+            },
+            onRequestCavaPermission = { onResult ->
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    onResult(true)
+                } else {
+                    pendingCavaPermissionCallback = onResult
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), reqCodeCavaAudio)
+                }
+            },
+            onVinylSpinChanged = { enabled ->
+                if (::imgVinyl.isInitialized) {
+                    imgVinyl.spinEnabled = enabled
+                }
+            },
+            getAudioSessionId = { musicService?.getActiveAudioSessionId() ?: 0 },
+            onEqualizerSettingsChanged = { musicService?.applyEqualizerSettingsFromPrefs() },
             mostrarDialogoOpcionesDescarga = { mostrarDialogoOpcionesDescarga() }
         )
+    }
+
+    private fun refreshContainerOpacityLive() {
+        val t = currentTheme
+        settingsController.applyContainerOpacityLive(t)
+        updateHomeSearchTheme(t)
+        playlistSearchBar?.applyTheme(t)
+        applyThemeToHomeSections(t)
+        playlistsController.applyTheme(t)
+        updateBottomNavTheme(t)
+        updateNowPlayingSheetTheme(t)
+        if (::downloadProgressBanner.isInitialized) {
+            applyDownloadBannerTheme(t, polarityChanged = false)
+        }
+        artistChannelControllerInstance?.applyTheme(t)
     }
 
     private fun mostrarDialogoSleepTimer(): Unit =
@@ -3844,7 +4177,7 @@ class MainActivity : AppCompatActivity() {
             setVideoLooping = { videoMediaPlayer?.isLooping = it },
             getLastVideoSeekRealtimeMs = { lastVideoSeekRealtimeMs },
             seekVideoSafely = { vp, ms, start -> seekVideoSafely(vp, ms, start) },
-            isVisualizerActive = { tvController.audioVisualizer != null },
+            isVisualizerActive = { tvController.audioVisualizer != null || musicService?.isSpectrumVisualizerActive() == true },
             updateLyricsForPosition = { updateLyricsForPosition(it) },
             onSimulatedBeat = { v -> imgVinyl.beatPulse = v; waveBackgroundView.bassEnergy = v },
             usageStatsManager = { if (::usageStatsManager.isInitialized) usageStatsManager else null },

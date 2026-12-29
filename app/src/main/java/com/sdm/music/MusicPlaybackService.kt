@@ -3,6 +3,7 @@ package com.sdm.music
 import android.net.wifi.WifiManager
 import androidx.core.app.ServiceCompat
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -22,6 +24,9 @@ import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.media.audiofx.Visualizer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Binder
@@ -111,6 +116,11 @@ class MusicPlaybackService : Service() {
     private val handler = Handler(Looper.getMainLooper())
 
     private var mediaPlayer: MediaPlayer? = null
+    private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+    private var attachedEffectsSessionId: Int = -1
+    private var spectrumVisualizer: Visualizer? = null
+    private var attachedVisualizerSessionId: Int = -1
     private lateinit var mediaSession: MediaSession
     private lateinit var notificationManager: NotificationManager
     private lateinit var audioManager: AudioManager
@@ -200,6 +210,7 @@ class MusicPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        RellyAppearanceConfig.loadFromPrefs(getSharedPreferences("SDM_SESSION", Context.MODE_PRIVATE))
         setRellyLocksActive(true)
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -281,6 +292,152 @@ class MusicPlaybackService : Service() {
 
     fun getCurrentSongPath(): String? {
         return playlist.getOrNull(currentIndex)
+    }
+
+    fun getActiveAudioSessionId(): Int {
+        return try {
+            mediaPlayer?.audioSessionId ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    fun isSpectrumVisualizerActive(): Boolean = spectrumVisualizer != null
+
+    fun applyEqualizerSettingsFromPrefs() {
+        val prefs = getSharedPreferences("SDM_SESSION", Context.MODE_PRIVATE)
+        val eqEnabled = RellyEqualizerConfig.isEnabled(prefs)
+        val eq = equalizer
+        if (eq != null) {
+            try {
+                val numBands = eq.numberOfBands.toInt().coerceIn(1, 16)
+                val range = eq.bandLevelRange
+                val minMb = range.getOrNull(0) ?: (-1500).toShort()
+                val maxMb = range.getOrNull(1) ?: 1500.toShort()
+                val bands = (0 until numBands).map { b ->
+                    val hz = (eq.getCenterFreq(b.toShort()) / 1000).coerceAtLeast(20)
+                    RellyEqualizerConfig.BandSpec(b, hz, RellyEqualizerConfig.formatFreqLabel(hz))
+                }
+                val meta = RellyEqualizerConfig.EqualizerMeta(bands, minMb, maxMb)
+                val levels = RellyEqualizerConfig.loadBandLevelsMb(prefs, meta)
+                eq.enabled = eqEnabled
+                if (eqEnabled) {
+                    for (b in 0 until minOf(numBands, levels.size)) {
+                        try {
+                            eq.setBandLevel(b.toShort(), levels[b].coerceIn(minMb, maxMb))
+                        } catch (_: Throwable) {}
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        val bb = bassBoost
+        if (bb != null) {
+            try {
+                val strength = RellyEqualizerConfig.getBassBoostStrength(prefs)
+                val bbOn = eqEnabled && strength > 0
+                bb.enabled = bbOn
+                if (bbOn && bb.strengthSupported) {
+                    bb.setStrength(strength.toShort())
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun attachOrUpdateAudioEffects(sessionId: Int) {
+        if (sessionId <= 0) return
+        if (attachedEffectsSessionId != sessionId || equalizer == null) {
+            releaseAudioEffects()
+            equalizer = try {
+                Equalizer(0, sessionId)
+            } catch (_: Throwable) {
+                null
+            }
+            bassBoost = try {
+                BassBoost(0, sessionId)
+            } catch (_: Throwable) {
+                null
+            }
+            attachedEffectsSessionId = sessionId
+        }
+        applyEqualizerSettingsFromPrefs()
+    }
+
+    private fun releaseAudioEffects() {
+        try {
+            equalizer?.enabled = false
+            equalizer?.release()
+        } catch (_: Throwable) {}
+        equalizer = null
+        try {
+            bassBoost?.enabled = false
+            bassBoost?.release()
+        } catch (_: Throwable) {}
+        bassBoost = null
+        attachedEffectsSessionId = -1
+    }
+
+    fun syncSpectrumVisualizerState() {
+        val playing = isPlaying()
+        AudioSpectrumBus.setPlaybackActive(playing)
+
+        val wantsCava = playing &&
+            RellyAppearanceConfig.backgroundAnimationMode == BackgroundAnimationMode.CAVA &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+        if (!wantsCava) {
+            releaseSpectrumVisualizer()
+            return
+        }
+
+        val sessionId = getActiveAudioSessionId()
+        if (spectrumVisualizer != null && attachedVisualizerSessionId == sessionId) {
+            try {
+                if (spectrumVisualizer?.enabled == false) {
+                    spectrumVisualizer?.enabled = true
+                }
+                return
+            } catch (_: Throwable) {
+                releaseSpectrumVisualizer()
+            }
+        }
+
+        releaseSpectrumVisualizer()
+        val candidateSessions = if (sessionId > 0) intArrayOf(sessionId, 0) else intArrayOf(0)
+        for (sid in candidateSessions) {
+            try {
+                val range = Visualizer.getCaptureSizeRange()
+                val minCap = range.getOrNull(0) ?: 128
+                val maxCap = range.getOrNull(1) ?: 1024
+                val cap = 512.coerceIn(minCap, maxCap)
+                val vis = Visualizer(sid).apply {
+                    captureSize = cap
+                    setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+                        override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
+                        override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
+                            if (fft != null && isPlaying()) {
+                                AudioSpectrumBus.publishFft(fft)
+                            }
+                        }
+                    }, Visualizer.getMaxCaptureRate() / 2, false, true)
+                    enabled = true
+                }
+                spectrumVisualizer = vis
+                attachedVisualizerSessionId = sessionId
+                return
+            } catch (_: Throwable) {
+                releaseSpectrumVisualizer()
+            }
+        }
+    }
+
+    private fun releaseSpectrumVisualizer() {
+        try {
+            spectrumVisualizer?.enabled = false
+            spectrumVisualizer?.release()
+        } catch (_: Throwable) {}
+        spectrumVisualizer = null
+        attachedVisualizerSessionId = -1
     }
 
     fun setQueueAndPlay(newList: List<String>, startIndex: Int, folderName: String) {
@@ -366,6 +523,9 @@ class MusicPlaybackService : Service() {
     fun playCurrentTrack() {
         if (playlist.isEmpty() || currentIndex !in playlist.indices) return
         streamResolveJob?.cancel()
+        releaseSpectrumVisualizer()
+        releaseAudioEffects()
+        AudioSpectrumBus.setPlaybackActive(false)
         try {
             if (mediaPlayer?.isPlaying == true) {
                 mediaPlayer?.pause()
@@ -468,16 +628,21 @@ class MusicPlaybackService : Service() {
                 isLooping = this@MusicPlaybackService.isLooping
                 setOnErrorListener { _, _, _ ->
                     isPrepared = false
+                    releaseSpectrumVisualizer()
+                    AudioSpectrumBus.setPlaybackActive(false)
                     listener?.onPlaybackStateChanged(false)
                     true
                 }
                 setDataSource(dataSource)
                 setOnPreparedListener { mp ->
                     isPrepared = true
+                    val sessionId = try { mp.audioSessionId } catch (_: Throwable) { 0 }
+                    attachOrUpdateAudioEffects(sessionId)
                     if (requestAudioFocus()) {
                         mp.start()
                         registerNoisyReceiver()
                     }
+                    syncSpectrumVisualizerState()
                     listener?.onDurationReady(mp.duration)
                     listener?.onPlaybackStateChanged(mp.isPlaying)
                     updateNotification()
@@ -512,6 +677,8 @@ class MusicPlaybackService : Service() {
                 if (it.isPlaying) it.pause()
             }
         } catch (_: Exception) {}
+        releaseSpectrumVisualizer()
+        AudioSpectrumBus.setPlaybackActive(false)
         unregisterNoisyReceiver()
         listener?.onPlaybackStateChanged(false)
         updateNotification()
@@ -528,9 +695,11 @@ class MusicPlaybackService : Service() {
         if (!isPrepared) return
         if (requestAudioFocus()) {
             try {
+                attachOrUpdateAudioEffects(getActiveAudioSessionId())
                 mp.start()
                 registerNoisyReceiver()
                 startServiceInForeground()
+                syncSpectrumVisualizerState()
                 listener?.onPlaybackStateChanged(true)
                 updateNotification()
             } catch (_: Exception) {}
@@ -608,6 +777,9 @@ class MusicPlaybackService : Service() {
     fun stopAndClear() {
         streamResolveJob?.cancel()
         isPrepared = false
+        releaseSpectrumVisualizer()
+        releaseAudioEffects()
+        AudioSpectrumBus.setPlaybackActive(false)
         try { mediaPlayer?.stop() } catch (_: Exception) {}
         try { mediaPlayer?.release() } catch (_: Exception) {}
         mediaPlayer = null
@@ -869,6 +1041,9 @@ class MusicPlaybackService : Service() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
+        releaseSpectrumVisualizer()
+        releaseAudioEffects()
+        AudioSpectrumBus.setPlaybackActive(false)
         unregisterNoisyReceiver()
         abandonAudioFocus()
         try { mediaPlayer?.release() } catch (_: Exception) {}

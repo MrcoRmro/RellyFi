@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 private const val RELLY_DL_LOG_TAG = "RellyFiDL"
-private const val PROGRESS_THROTTLE_MS = 150L
+private const val PROGRESS_THROTTLE_MS = 200L
 private val DOWNLOAD_PCT_REGEX = Regex("""\[download\]\s+(\d{1,3}(?:\.\d+)?)%""")
 private val DOWNLOAD_DEST_REGEX = Regex("""\[download\]\s+Destination:\s+(.+)""")
 private val DOWNLOAD_ALREADY_REGEX = Regex("""\[download\]\s+(.+?)\s+has already been downloaded""")
@@ -163,13 +163,23 @@ data class DownloadBarUiState(
     val indeterminate: Boolean = false,
     val progressPercent: Int = 0,
     val statusText: String = "",
-    val folderName: String = ""
+    val folderName: String = "",
+    val currentTrack: Int = 0,
+    val totalTracks: Int = 0
 )
 
 object RellyDownloadProgressBus {
     enum class Source { SINGLE, WORKER }
 
+    private const val UI_EMIT_THROTTLE_MS = 200L
+
     private data class SlotState(
+        val jobId: Long,
+        val ui: DownloadBarUiState
+    )
+
+    private data class PendingUpdate(
+        val source: Source,
         val jobId: Long,
         val ui: DownloadBarUiState
     )
@@ -177,6 +187,13 @@ object RellyDownloadProgressBus {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val nextJobId = AtomicLong(1L)
     private val activeJobIds = ConcurrentHashMap.newKeySet<Long>()
+    private val throttleLock = Any()
+
+    private var lastFlushElapsedMs = 0L
+    private var flushScheduled = false
+    private var pendingSingleUpdate: PendingUpdate? = null
+    private var pendingWorkerUpdate: PendingUpdate? = null
+    private var lastEmittedKeyBySource = HashMap<Source, String>()
 
     // Estructuras mutadas exclusivamente en Main thread
     private val singleQueue = LinkedHashMap<Long, String>()
@@ -186,6 +203,45 @@ object RellyDownloadProgressBus {
 
     private val _barState = MutableStateFlow(DownloadBarUiState())
     val barState: StateFlow<DownloadBarUiState> = _barState
+
+    private val flushRunnable = Runnable {
+        val toApply = mutableListOf<PendingUpdate>()
+        synchronized(throttleLock) {
+            flushScheduled = false
+            pendingSingleUpdate?.let {
+                if (activeJobIds.contains(it.jobId)) toApply.add(it)
+            }
+            pendingWorkerUpdate?.let {
+                if (activeJobIds.contains(it.jobId)) toApply.add(it)
+            }
+            pendingSingleUpdate = null
+            pendingWorkerUpdate = null
+            lastFlushElapsedMs = SystemClock.elapsedRealtime()
+        }
+        if (toApply.isEmpty()) return@Runnable
+        var changed = false
+        for (upd in toApply) {
+            if (!activeJobIds.contains(upd.jobId)) continue
+            val currentSlot = slotFor(upd.source)
+            if (currentSlot != null && currentSlot.jobId != upd.jobId) continue
+            if (upd.ui.indeterminate && currentSlot != null && currentSlot.jobId == upd.jobId && !currentSlot.ui.indeterminate && upd.ui.totalTracks <= 1) {
+                continue
+            }
+            val finalUi = if (!upd.ui.indeterminate && upd.ui.totalTracks <= 1 &&
+                currentSlot != null && currentSlot.jobId == upd.jobId && !currentSlot.ui.indeterminate
+            ) {
+                val mono = maxOf(currentSlot.ui.progressPercent, upd.ui.progressPercent)
+                upd.ui.copy(progressPercent = mono, statusText = "Descargando · ${mono}%")
+            } else {
+                upd.ui
+            }
+            if (currentSlot?.ui != finalUi) {
+                setSlotFor(upd.source, SlotState(upd.jobId, finalUi))
+                changed = true
+            }
+        }
+        if (changed) recomputeBarOnMain()
+    }
 
     private fun postMain(block: () -> Unit) {
         mainHandler.post(block)
@@ -205,6 +261,55 @@ object RellyDownloadProgressBus {
         val chosen = singleSlot?.ui ?: workerSlot?.ui ?: DownloadBarUiState(visible = false)
         if (_barState.value != chosen) {
             _barState.value = chosen
+        }
+    }
+
+    private fun dispatchThrottledUpdate(
+        source: Source,
+        jobId: Long,
+        ui: DownloadBarUiState,
+        immediate: Boolean
+    ) {
+        val stateKey = "${jobId}|${ui.indeterminate}|${ui.progressPercent}|${ui.currentTrack}|${ui.totalTracks}|${ui.folderName}"
+        val now = SystemClock.elapsedRealtime()
+        var postNow = false
+        synchronized(throttleLock) {
+            if (!immediate && lastEmittedKeyBySource[source] == stateKey) return
+            lastEmittedKeyBySource[source] = stateKey
+            val elapsed = now - lastFlushElapsedMs
+            if (immediate || elapsed >= UI_EMIT_THROTTLE_MS) {
+                if (source == Source.SINGLE) pendingSingleUpdate = null else pendingWorkerUpdate = null
+                lastFlushElapsedMs = now
+                postNow = true
+            } else {
+                val upd = PendingUpdate(source, jobId, ui)
+                if (source == Source.SINGLE) pendingSingleUpdate = upd else pendingWorkerUpdate = upd
+                if (!flushScheduled) {
+                    flushScheduled = true
+                    mainHandler.postDelayed(flushRunnable, (UI_EMIT_THROTTLE_MS - elapsed).coerceAtLeast(16L))
+                }
+            }
+        }
+        if (!postNow) return
+        postMain {
+            if (!activeJobIds.contains(jobId)) return@postMain
+            val currentSlot = slotFor(source)
+            if (currentSlot != null && currentSlot.jobId != jobId) return@postMain
+            if (ui.indeterminate && currentSlot != null && currentSlot.jobId == jobId && !currentSlot.ui.indeterminate && ui.totalTracks <= 1) {
+                return@postMain
+            }
+            val finalUi = if (!ui.indeterminate && ui.totalTracks <= 1 &&
+                currentSlot != null && currentSlot.jobId == jobId && !currentSlot.ui.indeterminate
+            ) {
+                val mono = maxOf(currentSlot.ui.progressPercent, ui.progressPercent)
+                ui.copy(progressPercent = mono, statusText = "Descargando · ${mono}%")
+            } else {
+                ui
+            }
+            if (currentSlot?.ui != finalUi) {
+                setSlotFor(source, SlotState(jobId, finalUi))
+                recomputeBarOnMain()
+            }
         }
     }
 
@@ -232,6 +337,11 @@ object RellyDownloadProgressBus {
 
     fun resetJobForCurrentExecution(source: Source, jobId: Long, folderName: String) {
         if (!activeJobIds.contains(jobId)) return
+        synchronized(throttleLock) {
+            if (source == Source.SINGLE) pendingSingleUpdate = null else pendingWorkerUpdate = null
+            lastEmittedKeyBySource.remove(source)
+            lastFlushElapsedMs = SystemClock.elapsedRealtime()
+        }
         postMain {
             if (!activeJobIds.contains(jobId)) return@postMain
             queueFor(source)[jobId] = folderName
@@ -249,54 +359,69 @@ object RellyDownloadProgressBus {
 
     fun reportIndeterminate(source: Source, jobId: Long, folderName: String) {
         if (!activeJobIds.contains(jobId)) return
-        postMain {
-            if (!activeJobIds.contains(jobId)) return@postMain
-            val currentSlot = slotFor(source)
-            if (currentSlot != null && currentSlot.jobId != jobId) return@postMain
-            // Si ya entró a modo determinado (0..100), no permitir retroceder a indeterminado.
-            if (currentSlot != null && currentSlot.jobId == jobId && !currentSlot.ui.indeterminate) {
-                return@postMain
-            }
-            val prep = DownloadBarUiState(
-                visible = true,
-                indeterminate = true,
-                progressPercent = 0,
-                statusText = "Preparando...",
-                folderName = folderName
-            )
-            setSlotFor(source, SlotState(jobId, prep))
-            recomputeBarOnMain()
-        }
+        val prep = DownloadBarUiState(
+            visible = true,
+            indeterminate = true,
+            progressPercent = 0,
+            statusText = "Preparando...",
+            folderName = folderName
+        )
+        dispatchThrottledUpdate(source, jobId, prep, immediate = false)
     }
 
     fun reportDeterminate(source: Source, jobId: Long, folderName: String, percentFloat: Float) {
         if (!activeJobIds.contains(jobId)) return
-        val clampedFloat = percentFloat.coerceIn(0f, 100f)
-        val clampedInt = clampedFloat.toInt().coerceIn(0, 100)
-        postMain {
-            if (!activeJobIds.contains(jobId)) return@postMain
-            val currentSlot = slotFor(source)
-            if (currentSlot != null && currentSlot.jobId != jobId) return@postMain
-            val prevPct = if (currentSlot != null && currentSlot.jobId == jobId && !currentSlot.ui.indeterminate) {
-                currentSlot.ui.progressPercent
+        val clampedInt = percentFloat.coerceIn(0f, 100f).toInt().coerceIn(0, 100)
+        val updated = DownloadBarUiState(
+            visible = true,
+            indeterminate = false,
+            progressPercent = clampedInt,
+            statusText = "Descargando · ${clampedInt}%",
+            folderName = folderName
+        )
+        dispatchThrottledUpdate(source, jobId, updated, immediate = clampedInt >= 100)
+    }
+
+    fun reportPlaylistProgress(
+        source: Source,
+        jobId: Long,
+        folderName: String,
+        currentTrack: Int,
+        totalTracks: Int,
+        overallPercentFloat: Float,
+        indeterminate: Boolean
+    ) {
+        if (!activeJobIds.contains(jobId)) return
+        val clampedInt = overallPercentFloat.coerceIn(0f, 100f).toInt().coerceIn(0, 100)
+        val safeTotal = totalTracks.coerceAtLeast(1)
+        val safeCurrent = currentTrack.coerceIn(1, safeTotal)
+        val updated = DownloadBarUiState(
+            visible = true,
+            indeterminate = indeterminate,
+            progressPercent = if (indeterminate) 0 else clampedInt,
+            statusText = if (indeterminate) {
+                "Preparando $safeCurrent / $safeTotal"
             } else {
-                0
-            }
-            val monotonicPct = maxOf(prevPct, clampedInt)
-            val updated = DownloadBarUiState(
-                visible = true,
-                indeterminate = false,
-                progressPercent = monotonicPct,
-                statusText = "Descargando · ${monotonicPct}%",
-                folderName = folderName
-            )
-            setSlotFor(source, SlotState(jobId, updated))
-            recomputeBarOnMain()
-        }
+                "Descargando $safeCurrent / $safeTotal · ${clampedInt}%"
+            },
+            folderName = folderName,
+            currentTrack = safeCurrent,
+            totalTracks = safeTotal
+        )
+        val isCompletion = !indeterminate && safeCurrent >= safeTotal && clampedInt >= 100
+        dispatchThrottledUpdate(source, jobId, updated, immediate = isCompletion)
     }
 
     fun endJob(source: Source, jobId: Long, folderName: String) {
         activeJobIds.remove(jobId)
+        synchronized(throttleLock) {
+            if (source == Source.SINGLE && pendingSingleUpdate?.jobId == jobId) {
+                pendingSingleUpdate = null
+            } else if (source == Source.WORKER && pendingWorkerUpdate?.jobId == jobId) {
+                pendingWorkerUpdate = null
+            }
+            lastEmittedKeyBySource.remove(source)
+        }
         postMain {
             val q = queueFor(source)
             q.remove(jobId)

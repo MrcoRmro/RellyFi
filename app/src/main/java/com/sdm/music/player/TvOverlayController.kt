@@ -566,6 +566,7 @@ class TvOverlayController(
     }
 
     fun startAudioVisualizer() {
+        if (RellyAppearanceConfig.backgroundAnimationMode == BackgroundAnimationMode.CAVA) return
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         if (audioVisualizer != null) return
         try {

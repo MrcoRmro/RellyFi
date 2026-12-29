@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
@@ -144,12 +145,16 @@ fun expressiveTimeTextColor(t: ThemeColors): Int {
 }
 
 fun expressiveMiniSurfaceFill(t: ThemeColors): Int {
-    return if (t.isDark) Color.argb(72, 0, 0, 0) else Color.argb(88, 255, 255, 255)
+    val alpha = RellyAppearanceConfig.miniSurfaceAlpha(t.isDark)
+    return if (t.isDark) Color.argb(alpha, 0, 0, 0) else Color.argb(alpha, 255, 255, 255)
 }
 
 fun expressiveMiniSurfaceStroke(t: ThemeColors): Int = Color.TRANSPARENT
 
-fun m3SurfaceContainer(t: ThemeColors, alpha: Int = if (t.isDark) 64 else 82): Int {
+fun m3SurfaceContainer(
+    t: ThemeColors,
+    alpha: Int = RellyAppearanceConfig.containerAlpha(t.isDark)
+): Int {
     return if (t.isDark) Color.argb(alpha, 0, 0, 0) else Color.argb(alpha, 255, 255, 255)
 }
 
@@ -224,7 +229,8 @@ fun m3ActiveRowFill(t: ThemeColors): Int {
 }
 
 fun m3InputBg(t: ThemeColors): Int {
-    return if (t.isDark) Color.argb(64, 0, 0, 0) else Color.argb(82, 255, 255, 255)
+    val alpha = RellyAppearanceConfig.containerAlpha(t.isDark)
+    return if (t.isDark) Color.argb(alpha, 0, 0, 0) else Color.argb(alpha, 255, 255, 255)
 }
 
 fun m3ChipBg(t: ThemeColors, active: Boolean): Int {
@@ -296,16 +302,104 @@ val THEMES = mapOf(
     "Blanco con verde" to ThemeColors(Color.parseColor("#F2FDF5"), Color.parseColor("#C8E6C9"), Color.parseColor("#DCEDC8"), Color.parseColor("#A5D6A7"), Color.parseColor("#C9F2CE"), Color.parseColor("#E8F5E9"), Color.BLACK, Color.BLACK, Color.parseColor("#388E3C"), Color.parseColor("#1B5E20"), Color.parseColor("#C8E6C9"), Color.parseColor("#FFFFFF"), Color.parseColor("#38FFFFFF"), false)
 )
 
+enum class BackgroundAnimationMode(val prefKey: String, val displayName: String) {
+    WAVES("WAVES", "Ondas animadas"),
+    CAVA("CAVA", "Ondas reactivas al sonido"),
+    STATIC("STATIC", "Estático / Sin animación");
+
+    companion object {
+        fun fromPref(value: String?, legacyWavesEnabled: Boolean = true): BackgroundAnimationMode = when (value) {
+            CAVA.prefKey -> CAVA
+            STATIC.prefKey -> STATIC
+            WAVES.prefKey -> WAVES
+            else -> if (legacyWavesEnabled) WAVES else STATIC
+        }
+    }
+}
+
+object RellyAppearanceConfig {
+    const val PREF_CONTAINER_OPACITY_PCT = "APPEARANCE_CONTAINER_OPACITY_PCT"
+    const val PREF_BACKGROUND_ANIM_MODE = "APPEARANCE_BG_ANIM_MODE"
+    const val PREF_ANIMATED_WAVES = "APPEARANCE_ANIMATED_WAVES"
+    const val PREF_VINYL_SPIN_ENABLED = "APPEARANCE_VINYL_SPIN_ENABLED"
+    const val PREF_CUSTOM_BG_COLOR = "CUSTOM_THEME_BG_COLOR"
+    const val PREF_CUSTOM_ACCENT_COLOR = "CUSTOM_THEME_ACCENT_COLOR"
+    const val CUSTOM_THEME_PREF_KEY = "CUSTOM"
+    const val CUSTOM_THEME_DISPLAY_NAME = "Tema personalizado"
+
+    const val MIN_CONTAINER_OPACITY_PCT = 8
+    const val MAX_CONTAINER_OPACITY_PCT = 45
+    const val DEFAULT_CONTAINER_OPACITY_PCT = 25
+
+    val DEFAULT_CUSTOM_BG_COLOR: Int = Color.parseColor("#12131A")
+    val DEFAULT_CUSTOM_ACCENT_COLOR: Int = Color.parseColor("#E53935")
+
+    @Volatile var containerOpacityPercent: Int = DEFAULT_CONTAINER_OPACITY_PCT
+    @Volatile var backgroundAnimationMode: BackgroundAnimationMode = BackgroundAnimationMode.WAVES
+    @Volatile var vinylSpinEnabled: Boolean = true
+
+    val animatedWavesEnabled: Boolean
+        get() = backgroundAnimationMode == BackgroundAnimationMode.WAVES
+
+    fun loadFromPrefs(prefs: android.content.SharedPreferences) {
+        containerOpacityPercent = prefs.getInt(PREF_CONTAINER_OPACITY_PCT, DEFAULT_CONTAINER_OPACITY_PCT)
+            .coerceIn(MIN_CONTAINER_OPACITY_PCT, MAX_CONTAINER_OPACITY_PCT)
+        val legacyWaves = prefs.getBoolean(PREF_ANIMATED_WAVES, true)
+        backgroundAnimationMode = BackgroundAnimationMode.fromPref(
+            prefs.getString(PREF_BACKGROUND_ANIM_MODE, null),
+            legacyWavesEnabled = legacyWaves
+        )
+        vinylSpinEnabled = prefs.getBoolean(PREF_VINYL_SPIN_ENABLED, true)
+    }
+
+    fun containerAlpha(isDark: Boolean): Int {
+        val pct = containerOpacityPercent.coerceIn(MIN_CONTAINER_OPACITY_PCT, MAX_CONTAINER_OPACITY_PCT)
+        return if (isDark) {
+            ((pct / 100f) * 255f).toInt().coerceIn(20, 120)
+        } else {
+            (((pct + 6) / 100f) * 255f).toInt().coerceIn(26, 136)
+        }
+    }
+
+    fun miniSurfaceAlpha(isDark: Boolean): Int {
+        val pct = (containerOpacityPercent + 4).coerceIn(MIN_CONTAINER_OPACITY_PCT + 4, MAX_CONTAINER_OPACITY_PCT + 5)
+        return if (isDark) {
+            ((pct / 100f) * 255f).toInt().coerceIn(28, 132)
+        } else {
+            (((pct + 6) / 100f) * 255f).toInt().coerceIn(34, 148)
+        }
+    }
+}
+
 class WaveMeshGradientView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var time = 0f
+    private var time = 0.75f
     var theme: ThemeColors = THEMES["Blanco con rojo"]!!
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
     var bassEnergy: Float = 0f
     var midEnergy: Float = 0f
+    var animationsEnabled: Boolean = RellyAppearanceConfig.animatedWavesEnabled
+        set(value) {
+            if (field != value) {
+                field = value
+                syncAnimationLoop()
+                invalidate()
+            }
+        }
 
+    private var isAnimRunning = false
     private val handlerAnim = Handler(Looper.getMainLooper())
     private val runnable = object : Runnable {
         override fun run() {
+            if (!animationsEnabled || !isAttachedToWindow || visibility != VISIBLE) {
+                isAnimRunning = false
+                return
+            }
             time += 0.02f + (bassEnergy * 0.032f)
             bassEnergy = (bassEnergy * 0.88f).let { if (it < 0.005f) 0f else it }
             midEnergy = (midEnergy * 0.90f).let { if (it < 0.005f) 0f else it }
@@ -313,7 +407,28 @@ class WaveMeshGradientView(context: Context) : View(context) {
             handlerAnim.postDelayed(this, 30)
         }
     }
-    init { handlerAnim.post(runnable) }
+
+    private fun syncAnimationLoop() {
+        val shouldRun = animationsEnabled && isAttachedToWindow && visibility == VISIBLE
+        if (shouldRun && !isAnimRunning) {
+            isAnimRunning = true
+            handlerAnim.removeCallbacks(runnable)
+            handlerAnim.post(runnable)
+        } else if (!shouldRun) {
+            isAnimRunning = false
+            handlerAnim.removeCallbacks(runnable)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        syncAnimationLoop()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        syncAnimationLoop()
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -322,25 +437,431 @@ class WaveMeshGradientView(context: Context) : View(context) {
         if (w == 0f || h == 0f) return
         canvas.drawColor(theme.bgBase)
 
-        val r1 = w * (0.65f + bassEnergy * 0.18f)
-        val cx1 = w * 0.3f + sin(time) * (120f + bassEnergy * 45f)
+        val effBass = if (animationsEnabled) bassEnergy else 0f
+        val effMid = if (animationsEnabled) midEnergy else 0f
+
+        val r1 = w * (0.65f + effBass * 0.18f)
+        val cx1 = w * 0.3f + sin(time) * (120f + effBass * 45f)
         val cy1 = h * 0.5f + sin(time * 0.8f) * 180f
         paint.shader = RadialGradient(cx1, cy1, r1, intArrayOf(theme.w1c1, theme.w1c2, Color.TRANSPARENT), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
         canvas.drawCircle(cx1, cy1, r1, paint)
 
-        val r2 = w * (0.60f + midEnergy * 0.16f)
+        val r2 = w * (0.60f + effMid * 0.16f)
         val cx2 = w * 0.8f + sin(time * 1.2f) * 100f
-        val cy2 = h * 0.25f + sin(time * 0.5f) * (150f + midEnergy * 35f)
+        val cy2 = h * 0.25f + sin(time * 0.5f) * (150f + effMid * 35f)
         paint.shader = RadialGradient(cx2, cy2, r2, intArrayOf(theme.w2c1, theme.w2c2, Color.TRANSPARENT), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
         canvas.drawCircle(cx2, cy2, r2, paint)
 
-        val r3 = w * (0.55f + bassEnergy * 0.12f)
+        val r3 = w * (0.55f + effBass * 0.12f)
         val cx3 = w * 0.7f + sin(time * 0.7f) * 140f
         val cy3 = h * 0.8f + sin(time * 1.1f) * 120f
         paint.shader = RadialGradient(cx3, cy3, r3, intArrayOf(theme.w3c, Color.TRANSPARENT), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
         canvas.drawCircle(cx3, cy3, r3, paint)
     }
-    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); handlerAnim.removeCallbacks(runnable) }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        isAnimRunning = false
+        handlerAnim.removeCallbacks(runnable)
+    }
+}
+
+/**
+ * Fondo reactivo al sonido con 3 capas superpuestas de olas fluidas y continuas:
+ * fusiona las 24 bandas de `AudioSpectrumBus` mediante suavizado espacial en dos pasadas
+ * `[0.2, 0.6, 0.2]` e interpolación Catmull-Rom (`cubicTo`) de borde a borde,
+ * usando los gradientes armónicos del tema activo sin asignaciones en `onDraw`
+ * y pausando el loop de refresco cuando las olas reposan tras detener la música.
+ */
+class AudioCavaBackgroundView(context: Context) : View(context), AudioSpectrumBus.StateListener {
+    private val bandCount = AudioSpectrumBus.BAND_COUNT
+    private val rawBands = FloatArray(bandCount)
+    private val smoothBandsA = FloatArray(bandCount)
+    private val smoothBandsB = FloatArray(bandCount)
+
+    private val pointX = FloatArray(POINT_COUNT)
+    private val backRest = FloatArray(POINT_COUNT)
+    private val midRest = FloatArray(POINT_COUNT)
+    private val frontRest = FloatArray(POINT_COUNT)
+
+    private val backTargets = FloatArray(POINT_COUNT)
+    private val midTargets = FloatArray(POINT_COUNT)
+    private val frontTargets = FloatArray(POINT_COUNT)
+
+    private val backLevels = FloatArray(POINT_COUNT)
+    private val midLevels = FloatArray(POINT_COUNT)
+    private val frontLevels = FloatArray(POINT_COUNT)
+
+    private val backVel = FloatArray(POINT_COUNT)
+    private val midVel = FloatArray(POINT_COUNT)
+    private val frontVel = FloatArray(POINT_COUNT)
+
+    private val backY = FloatArray(POINT_COUNT)
+    private val midY = FloatArray(POINT_COUNT)
+    private val frontY = FloatArray(POINT_COUNT)
+
+    private val ambientPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val backPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val midPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val frontPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    private val backPath = Path()
+    private val midPath = Path()
+    private val frontPath = Path()
+
+    private var phaseBack1 = 0.4f
+    private var phaseBack2 = 1.9f
+    private var phaseMid1 = 1.1f
+    private var phaseMid2 = 3.6f
+    private var phaseFront1 = 2.4f
+    private var motionBlend = 0f
+
+    init {
+        for (p in 0 until POINT_COUNT) {
+            val u = p.toFloat() / (POINT_COUNT - 1).toFloat()
+            val br = REST_BACK + 0.016f * sin(u * PI_F * 1.6f + 0.4f)
+            val mr = REST_MID + 0.012f * sin(u * PI_F * 2.2f + 1.8f)
+            val fr = REST_FRONT + 0.008f * sin(u * PI_F * 2.8f + 3.2f)
+            backRest[p] = br
+            midRest[p] = mr
+            frontRest[p] = fr
+            backLevels[p] = br
+            midLevels[p] = mr
+            frontLevels[p] = fr
+        }
+    }
+
+    var theme: ThemeColors = THEMES["Blanco con rojo"]!!
+        set(value) {
+            if (field != value) {
+                field = value
+                rebuildShaders()
+                invalidate()
+            }
+        }
+
+    private var isAnimRunning = false
+    private val handlerAnim = Handler(Looper.getMainLooper())
+    private val frameRunnable = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow || visibility != VISIBLE) {
+                isAnimRunning = false
+                return
+            }
+
+            val playing = AudioSpectrumBus.isPlaybackActive
+            val bassEnergy: Float
+            val midEnergy: Float
+            if (playing) {
+                AudioSpectrumBus.readBandsInto(rawBands)
+                bassEnergy = AudioSpectrumBus.latestBassEnergy
+                midEnergy = AudioSpectrumBus.latestMidEnergy
+                smoothBandsTwoPass()
+                motionBlend = (motionBlend + (1f - motionBlend) * 0.16f).coerceIn(0f, 1f)
+                phaseBack1 = (phaseBack1 + 0.015f + bassEnergy * 0.020f) % TWO_PI_F
+                phaseBack2 = (phaseBack2 + 0.009f + bassEnergy * 0.012f) % TWO_PI_F
+                phaseMid1 = (phaseMid1 + 0.023f + (bassEnergy + midEnergy) * 0.012f) % TWO_PI_F
+                phaseMid2 = (phaseMid2 + 0.014f + midEnergy * 0.015f) % TWO_PI_F
+                phaseFront1 = (phaseFront1 + 0.030f + midEnergy * 0.022f) % TWO_PI_F
+            } else {
+                rawBands.fill(0f)
+                smoothBandsA.fill(0f)
+                smoothBandsB.fill(0f)
+                bassEnergy = 0f
+                midEnergy = 0f
+                motionBlend = (motionBlend * 0.90f).let { if (it < 0.002f) 0f else it }
+            }
+
+            computeLayerTargets(playing, bassEnergy, midEnergy)
+
+            var anyMoving = playing || motionBlend > 0f
+            if (stepLayer(backLevels, backTargets, backVel, attackLerp = 0.18f, fallAccel = 0.0018f, maxFall = 0.022f, fallLerp = 0.06f)) {
+                anyMoving = true
+            }
+            if (stepLayer(midLevels, midTargets, midVel, attackLerp = 0.30f, fallAccel = 0.0026f, maxFall = 0.032f, fallLerp = 0.09f)) {
+                anyMoving = true
+            }
+            if (stepLayer(frontLevels, frontTargets, frontVel, attackLerp = 0.38f, fallAccel = 0.0032f, maxFall = 0.040f, fallLerp = 0.11f)) {
+                anyMoving = true
+            }
+
+            invalidate()
+
+            if (anyMoving) {
+                handlerAnim.postDelayed(this, 16L)
+            } else {
+                isAnimRunning = false
+            }
+        }
+    }
+
+    private fun smoothBandsTwoPass() {
+        for (i in 0 until bandCount) {
+            val left = rawBands[if (i > 0) i - 1 else 0]
+            val right = rawBands[if (i < bandCount - 1) i + 1 else bandCount - 1]
+            smoothBandsA[i] = left * 0.20f + rawBands[i] * 0.60f + right * 0.20f
+        }
+        for (i in 0 until bandCount) {
+            val left = smoothBandsA[if (i > 0) i - 1 else 0]
+            val right = smoothBandsA[if (i < bandCount - 1) i + 1 else bandCount - 1]
+            smoothBandsB[i] = left * 0.20f + smoothBandsA[i] * 0.60f + right * 0.20f
+        }
+    }
+
+    private fun sampleSmoothedBand(normalizedPos: Float): Float {
+        val pos = normalizedPos.coerceIn(0f, 1f) * (bandCount - 1).toFloat()
+        val idx = pos.toInt().coerceIn(0, bandCount - 2)
+        val frac = pos - idx.toFloat()
+        return smoothBandsB[idx] + (smoothBandsB[idx + 1] - smoothBandsB[idx]) * frac
+    }
+
+    private fun computeLayerTargets(playing: Boolean, bassEnergy: Float, midEnergy: Float) {
+        for (p in 0 until POINT_COUNT) {
+            val u = p.toFloat() / (POINT_COUNT - 1).toFloat()
+            val br = backRest[p]
+            val mr = midRest[p]
+            val fr = frontRest[p]
+            if (!playing) {
+                backTargets[p] = br
+                midTargets[p] = mr
+                frontTargets[p] = fr
+                continue
+            }
+
+            // Capa trasera: graves + cuerpo amplio + vaivén lento de gran escala
+            val backSpec = sampleSmoothedBand(u * 0.58f)
+            val backSwell = 0.5f + 0.5f * sin(u * TWO_PI_F * 1.0f + phaseBack1)
+            val backDrift = 0.5f + 0.5f * sin(u * TWO_PI_F * 1.0f - phaseBack2 + 1.2f)
+            val backAudio = (bassEnergy * 0.22f + backSpec * 0.20f)
+            val backMotion = (0.042f * backSwell + 0.024f * backDrift) * motionBlend
+            backTargets[p] = (br + backAudio + backMotion).coerceIn(br, 0.62f)
+
+            // Capa media: sigue las 24 bandas suavizadas con leve flujo lateral de fase
+            val midSpec = sampleSmoothedBand(u)
+            val midRipple = 0.5f + 0.5f * sin(u * TWO_PI_F * 2.0f + phaseMid1)
+            val midCounter = 0.5f + 0.5f * sin(u * TWO_PI_F * 1.0f - phaseMid2 + 0.7f)
+            val midAudio = midSpec * 0.34f + bassEnergy * 0.05f
+            val midMotion = (0.036f * midRipple + 0.018f * midCounter) * motionBlend
+            midTargets[p] = (mr + midAudio + midMotion).coerceIn(mr, 0.52f)
+
+            // Capa frontal: más ágil en medios/agudos con contrapunto de fase
+            val upperU = (0.18f + u * 0.82f).coerceAtMost(1f)
+            val frontSpec = sampleSmoothedBand(upperU) * 0.72f + sampleSmoothedBand(1f - u * 0.65f) * 0.28f
+            val frontRipple = 0.5f + 0.5f * sin(u * TWO_PI_F * 2.0f - phaseFront1)
+            val frontAudio = frontSpec * 0.26f + midEnergy * 0.11f
+            val frontMotion = (0.028f * frontRipple) * motionBlend
+            frontTargets[p] = (fr + frontAudio + frontMotion).coerceIn(fr, 0.40f)
+        }
+    }
+
+    private fun stepLayer(
+        current: FloatArray,
+        targets: FloatArray,
+        velocities: FloatArray,
+        attackLerp: Float,
+        fallAccel: Float,
+        maxFall: Float,
+        fallLerp: Float
+    ): Boolean {
+        var moved = false
+        for (i in 0 until POINT_COUNT) {
+            val target = targets[i]
+            val cur = current[i]
+            if (target > cur + 0.0008f) {
+                current[i] = cur + (target - cur) * attackLerp
+                velocities[i] = 0f
+                moved = true
+            } else if (cur > target + 0.0010f) {
+                val v = (velocities[i] + fallAccel).coerceAtMost(maxFall)
+                velocities[i] = v
+                val stepped = cur - (v * 0.60f + (cur - target) * fallLerp)
+                current[i] = stepped.coerceAtLeast(target)
+                moved = true
+            } else {
+                current[i] = target
+                velocities[i] = 0f
+            }
+        }
+        return moved
+    }
+
+    private fun rebuildShaders() {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val isDark = theme.isDark
+
+        val glowBase = ColorUtils.setAlphaComponent(
+            if (isDark) theme.w1c2 else theme.w1c1,
+            if (isDark) 64 else 52
+        )
+        ambientPaint.shader = LinearGradient(
+            0f, h, 0f, h * 0.44f,
+            intArrayOf(glowBase, Color.TRANSPARENT),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        val backTop = ColorUtils.setAlphaComponent(
+            ColorUtils.blendARGB(theme.w1c1, theme.accentDark, if (isDark) 0.28f else 0.14f),
+            if (isDark) 152 else 138
+        )
+        val backMid = ColorUtils.setAlphaComponent(theme.w1c2, if (isDark) 108 else 96)
+        val backBot = ColorUtils.setAlphaComponent(theme.bgBase, if (isDark) 185 else 172)
+        backPaint.shader = LinearGradient(
+            0f, h * 0.34f, 0f, h,
+            intArrayOf(backTop, backMid, backBot),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        val midTop = ColorUtils.setAlphaComponent(
+            ColorUtils.blendARGB(theme.w2c1, theme.accent, if (isDark) 0.40f else 0.26f),
+            if (isDark) 174 else 150
+        )
+        val midMid = ColorUtils.setAlphaComponent(theme.w2c2, if (isDark) 126 else 108)
+        val midBot = ColorUtils.setAlphaComponent(theme.bgBase, if (isDark) 204 else 190)
+        midPaint.shader = LinearGradient(
+            0f, h * 0.46f, 0f, h,
+            intArrayOf(midTop, midMid, midBot),
+            floatArrayOf(0f, 0.56f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        val frontPeakSource = if (isDark) {
+            ColorUtils.blendARGB(theme.accentLight, theme.accent, 0.44f)
+        } else {
+            ColorUtils.blendARGB(theme.w3c, theme.accent, 0.28f)
+        }
+        val frontTop = ColorUtils.setAlphaComponent(frontPeakSource, if (isDark) 196 else 166)
+        val frontMid = ColorUtils.setAlphaComponent(
+            if (isDark) ColorUtils.blendARGB(theme.w3c, theme.accentDark, 0.35f) else theme.w3c,
+            if (isDark) 144 else 124
+        )
+        val frontBot = ColorUtils.setAlphaComponent(
+            ColorUtils.blendARGB(theme.w3c, theme.bgBase, 0.72f),
+            if (isDark) 218 else 204
+        )
+        frontPaint.shader = LinearGradient(
+            0f, h * 0.58f, 0f, h,
+            intArrayOf(frontTop, frontMid, frontBot),
+            floatArrayOf(0f, 0.54f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    }
+
+    private fun buildSmoothWavePath(path: Path, yPoints: FloatArray, w: Float, h: Float) {
+        path.rewind()
+        val step = w / (POINT_COUNT - 1).toFloat()
+        val thirdStep = step / 3f
+
+        path.moveTo(0f, yPoints[0])
+        for (i in 0 until POINT_COUNT - 1) {
+            val x1 = pointX[i]
+            val y1 = yPoints[i]
+            val x2 = pointX[i + 1]
+            val y2 = yPoints[i + 1]
+            val y0 = if (i > 0) yPoints[i - 1] else y1
+            val y3 = if (i + 2 < POINT_COUNT) yPoints[i + 2] else y2
+
+            val c1x = x1 + thirdStep
+            val c1y = (y1 + (y2 - y0) / 6f).coerceIn(0f, h)
+            val c2x = x2 - thirdStep
+            val c2y = (y2 - (y3 - y1) / 6f).coerceIn(0f, h)
+            path.cubicTo(c1x, c1y, c2x, c2y, x2, y2)
+        }
+        path.lineTo(w, h + 4f)
+        path.lineTo(0f, h + 4f)
+        path.close()
+    }
+
+    private fun ensureLoopRunning() {
+        if (!isAttachedToWindow || visibility != VISIBLE) return
+        if (!isAnimRunning) {
+            isAnimRunning = true
+            handlerAnim.removeCallbacks(frameRunnable)
+            handlerAnim.post(frameRunnable)
+        }
+    }
+
+    override fun onSpectrumPlaybackStateChanged(isPlaying: Boolean) {
+        if (isPlaying) {
+            handlerAnim.post { ensureLoopRunning() }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val wf = w.toFloat()
+        for (p in 0 until POINT_COUNT) {
+            pointX[p] = wf * (p.toFloat() / (POINT_COUNT - 1).toFloat())
+        }
+        rebuildShaders()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        AudioSpectrumBus.addListener(this)
+        rebuildShaders()
+        if (AudioSpectrumBus.isPlaybackActive) {
+            ensureLoopRunning()
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE) {
+            rebuildShaders()
+            if (AudioSpectrumBus.isPlaybackActive) {
+                ensureLoopRunning()
+            }
+        } else {
+            isAnimRunning = false
+            handlerAnim.removeCallbacks(frameRunnable)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        AudioSpectrumBus.removeListener(this)
+        isAnimRunning = false
+        handlerAnim.removeCallbacks(frameRunnable)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        canvas.drawColor(theme.bgBase)
+        canvas.drawRect(0f, h * 0.44f, w, h, ambientPaint)
+
+        for (i in 0 until POINT_COUNT) {
+            backY[i] = (h - h * backLevels[i].coerceIn(0.02f, 0.72f)).coerceIn(h * 0.24f, h)
+            midY[i] = (h - h * midLevels[i].coerceIn(0.02f, 0.64f)).coerceIn(h * 0.34f, h)
+            frontY[i] = (h - h * frontLevels[i].coerceIn(0.02f, 0.54f)).coerceIn(h * 0.44f, h)
+        }
+
+        buildSmoothWavePath(backPath, backY, w, h)
+        canvas.drawPath(backPath, backPaint)
+
+        buildSmoothWavePath(midPath, midY, w, h)
+        canvas.drawPath(midPath, midPaint)
+
+        buildSmoothWavePath(frontPath, frontY, w, h)
+        canvas.drawPath(frontPath, frontPaint)
+    }
+
+    companion object {
+        private const val POINT_COUNT = 14
+        private const val REST_BACK = 0.115f
+        private const val REST_MID = 0.078f
+        private const val REST_FRONT = 0.044f
+        private const val PI_F = 3.1415927f
+        private const val TWO_PI_F = 6.2831855f
+    }
 }
 
 class WavyDownloadProgressView(context: Context) : View(context) {
@@ -422,13 +943,13 @@ class WavyDownloadProgressView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun setProgressPercent(percent: Int) {
+    fun setProgressPercent(percent: Int, allowDecrease: Boolean = false) {
         val normalized = (percent.coerceIn(0, 100) / 100f)
         if (isIndeterminateMode) {
             isIndeterminateMode = false
             displayProgress = normalized
         }
-        targetProgress = maxOf(targetProgress, normalized)
+        targetProgress = if (allowDecrease) normalized else maxOf(targetProgress, normalized)
         ensureAnimationState()
         invalidate()
     }
@@ -829,7 +1350,8 @@ class RadialLikeButton(context: Context) : View(context) {
 }
 
 fun getGlassDrawable(isDark: Boolean): FrostedGlassDrawable {
-    val glassColor = if (isDark) Color.argb(64, 0, 0, 0) else Color.argb(82, 255, 255, 255)
+    val alpha = RellyAppearanceConfig.containerAlpha(isDark)
+    val glassColor = if (isDark) Color.argb(alpha, 0, 0, 0) else Color.argb(alpha, 255, 255, 255)
     return FrostedGlassDrawable().apply {
         setColor(glassColor)
         cornerRadius = 30f
@@ -979,6 +1501,74 @@ fun buildDynamicThemeColors(
         cardBg = cardBg,
         navBg = navBg,
         isDark = forceDark
+    )
+}
+
+/**
+ * Genera una paleta armónica completa a partir de 2 colores base elegidos por el usuario:
+ * - Color base 1 (`baseBgColor`): define `bgBase`, el tono base de las ondas y decide automáticamente
+ *   por luminancia relativa WCAG (`< 0.179`) si el tema es oscuro o claro para forzar texto puro
+ *   `#FFFFFF` o `#000000` de alto contraste.
+ * - Color base 2 (`baseAccentColor`): define `accent`, las ondas secundarias, `accentLight`/`accentDark`
+ *   y los acentos de vinilo, `WavySeekBar` y `WavyDownloadProgressView`.
+ */
+fun buildCustomThemeColors(baseBgColor: Int, baseAccentColor: Int): ThemeColors {
+    val bgBase = ColorUtils.setAlphaComponent(baseBgColor, 255)
+    val accent = ColorUtils.setAlphaComponent(baseAccentColor, 255)
+    val bgLum = ColorUtils.calculateLuminance(bgBase)
+    val isDark = bgLum < 0.179
+
+    val accentLight = if (isDark) {
+        ColorUtils.blendARGB(accent, Color.parseColor("#24242A"), 0.50f)
+    } else {
+        ColorUtils.blendARGB(accent, Color.WHITE, 0.58f)
+    }
+    val accentDark = ColorUtils.blendARGB(accent, Color.BLACK, 0.28f)
+
+    val w1c1Raw = ColorUtils.blendARGB(bgBase, accent, if (isDark) 0.45f else 0.32f)
+    val w1c2Raw = ColorUtils.blendARGB(bgBase, accent, if (isDark) 0.26f else 0.18f)
+    val w2c1Raw = ColorUtils.blendARGB(accent, bgBase, if (isDark) 0.44f else 0.58f)
+    val w2c2Raw = ColorUtils.blendARGB(bgBase, w2c1Raw, 0.55f)
+    val w3cRaw = ColorUtils.blendARGB(bgBase, if (isDark) accentDark else accentLight, 0.36f)
+
+    val (w1c1, w1c2, w2c1, w2c2, w3c) = if (isDark) {
+        listOf(
+            calibrateWaveLuminance(w1c1Raw, 0.022, 0.135),
+            calibrateWaveLuminance(w1c2Raw, 0.014, 0.095),
+            calibrateWaveLuminance(w2c1Raw, 0.026, 0.145),
+            calibrateWaveLuminance(w2c2Raw, 0.012, 0.085),
+            calibrateWaveLuminance(w3cRaw, 0.010, 0.075)
+        )
+    } else {
+        val minSafe = maxOf(0.30, bgLum * 0.88).coerceAtMost(0.60)
+        listOf(
+            calibrateWaveLuminance(w1c1Raw, minSafe, 0.80),
+            calibrateWaveLuminance(w1c2Raw, minSafe + 0.08, 0.88),
+            calibrateWaveLuminance(w2c1Raw, minSafe, 0.78),
+            calibrateWaveLuminance(w2c2Raw, minSafe + 0.06, 0.86),
+            calibrateWaveLuminance(w3cRaw, minSafe + 0.10, 0.92)
+        )
+    }
+
+    val strictInk = if (isDark) Color.WHITE else Color.BLACK
+    val cardAlpha = RellyAppearanceConfig.containerAlpha(isDark)
+    val navAlpha = RellyAppearanceConfig.miniSurfaceAlpha(isDark)
+
+    return ThemeColors(
+        bgBase = bgBase,
+        w1c1 = w1c1,
+        w1c2 = w1c2,
+        w2c1 = w2c1,
+        w2c2 = w2c2,
+        w3c = w3c,
+        textPrimary = strictInk,
+        textSecondary = strictInk,
+        accent = accent,
+        accentDark = accentDark,
+        accentLight = accentLight,
+        cardBg = if (isDark) Color.argb(cardAlpha, 0, 0, 0) else Color.argb(cardAlpha, 255, 255, 255),
+        navBg = if (isDark) Color.argb(navAlpha, 0, 0, 0) else Color.argb(navAlpha, 255, 255, 255),
+        isDark = isDark
     )
 }
 

@@ -17,6 +17,23 @@ class YtDlpRepository(private val context: Context) {
         @Volatile private var engineInitialized = false
         private const val STREAM_CACHE_TTL_MS = 20L * 60L * 1000L
         private val streamUrlCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+        private val VALID_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
+        private val UNAVAILABLE_TITLES = setOf(
+            "[private video]",
+            "[deleted video]",
+            "[video privado]",
+            "[video eliminado]",
+            "[unavailable video]",
+            "[video no disponible]",
+            "[unplayable]",
+            "unplayable"
+        )
+
+        internal fun isValidVideoEntry(id: String, title: String): Boolean {
+            if (!VALID_VIDEO_ID_REGEX.matches(id.trim())) return false
+            val low = title.trim().lowercase()
+            return low.isNotEmpty() && low !in UNAVAILABLE_TITLES
+        }
     }
 
     private fun ensureInitialized() {
@@ -111,43 +128,207 @@ class YtDlpRepository(private val context: Context) {
 
     // Extracción ultra rápida de lista de reproducción sin descargar audio
     suspend fun extractPlaylistTracks(playlistUrl: String): Pair<String, List<YtEntry>> = withContext(Dispatchers.IO) {
-        val fast = YouTubeInnerTubeClient.fetchPlaylist(playlistUrl)
-        if (fast.second.isNotEmpty()) return@withContext fast
+        val inner = YouTubeInnerTubeClient.fetchPlaylistWithMeta(playlistUrl)
+        val innertubeGot = inner.entries.size
+        val expected = inner.expectedCount
+        val belowThreshold = expected != null && expected > 0 && innertubeGot.toDouble() < (expected * 0.95)
+        val needsFlatFallback = innertubeGot == 0 || inner.hadContinuationError || belowThreshold
+
+        if (!needsFlatFallback) {
+            logRellyDl(
+                "PLAYLIST_VERIFY expected=${expected ?: -1} innertubeGot=$innertubeGot " +
+                    "usedFlatFallback=false finalTotal=$innertubeGot"
+            )
+            return@withContext Pair(inner.title, inner.entries)
+        }
+
+        val flatResult = fetchFlatPlaylistViaWarmEngine(playlistUrl)
+        val mergedTracks = mergePlaylistTracksPreservingOrder(inner.entries, flatResult.entries)
+        val finalTitle = inner.title
+            .takeIf { it.isNotBlank() && it != "Playlist Descargada" && it != "Playlist" }
+            ?: flatResult.title.takeIf { it.isNotBlank() }
+            ?: inner.title.ifBlank { "Playlist Descargada" }
+        val finalExpected = expected ?: flatResult.expectedCount
+
+        logRellyDl(
+            "PLAYLIST_VERIFY expected=${finalExpected ?: -1} innertubeGot=$innertubeGot " +
+                "usedFlatFallback=true finalTotal=${mergedTracks.size}"
+        )
+        Pair(finalTitle, mergedTracks)
+    }
+
+    private data class FlatPlaylistResult(
+        val title: String,
+        val expectedCount: Int?,
+        val entries: List<YtEntry>
+    )
+
+    private suspend fun fetchFlatPlaylistViaWarmEngine(playlistUrl: String): FlatPlaylistResult {
+        val listId = Regex("[?&]list=([a-zA-Z0-9_-]+)").find(playlistUrl)?.groupValues?.getOrNull(1).orEmpty()
+        val targetUrl = if (listId.isNotBlank() && !listId.startsWith("RD")) {
+            "https://www.youtube.com/playlist?list=$listId"
+        } else {
+            playlistUrl
+        }
 
         val tracks = mutableListOf<YtEntry>()
-        var playlistTitle = "Playlist Descargada"
+        val seenIds = HashSet<String>()
+        var playlistTitle = ""
+        var flatCount: Int? = null
+
         try {
             ensureInitialized()
-            val request = YoutubeDLRequest(playlistUrl)
-            request.addOption("--dump-json")
-            request.addOption("--flat-playlist")
-            request.addOption("--no-warnings")
-            request.addOption("--ignore-errors")
-
-            val response = YtDlpConcurrencyGuard.foreground {
-                YoutubeDL.getInstance().execute(request, null, null)
-            }
-            for (line in response.out.split("\n")) {
-                if (line.isNotBlank() && line.startsWith("{")) {
-                    try {
-                        val data = JSONObject(line)
-                        val id = data.optString("id", "")
-                        val title = data.optString("title", "Pista Desconocida")
-                        val thumb = extractBestThumb(data)
-                        val pTitle = data.optString("playlist_title", "")
-                        if (pTitle.isNotBlank() && playlistTitle == "Playlist Descargada") {
-                            playlistTitle = pTitle
-                        }
-                        if (id.isNotEmpty()) {
-                            tracks.add(mapOf("id" to id, "title" to title, "thumbnail" to thumb))
-                        }
-                    } catch (_: Exception) {}
+            val request = YoutubeDLRequest(targetUrl).apply {
+                addOption("--flat-playlist")
+                addOption("--dump-single-json")
+                addOption("--no-warnings")
+                addOption("--ignore-errors")
+                addOption("--yes-playlist")
+                addOption("--no-js-runtimes")
+                val cookieFile = java.io.File(context.filesDir, "youtube_cookies.txt")
+                if (cookieFile.isFile && cookieFile.length() > 0L) {
+                    addOption("--cookies", cookieFile.absolutePath)
                 }
             }
+
+            val (response, _) = YtDlpConcurrencyGuard.foreground {
+                YtDlpWarmEngine.execute(
+                    context = context,
+                    request = request,
+                    tag = "PlaylistFlatVerify"
+                )
+            }
+
+            val jsonLine = response.out.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("{") }
+                ?: return FlatPlaylistResult("", null, emptyList())
+
+            val root = JSONObject(jsonLine)
+            playlistTitle = root.optString("title", "").trim()
+                .ifBlank { root.optString("playlist_title", "").trim() }
+            flatCount = root.optInt("playlist_count", -1).takeIf { it > 0 }
+
+            fun collectFlatEntries(arr: org.json.JSONArray?, depth: Int) {
+                if (arr == null || depth > 4) return
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val nested = obj.optJSONArray("entries")
+                    if (nested != null) {
+                        collectFlatEntries(nested, depth + 1)
+                        continue
+                    }
+                    val rawId = obj.optString("id", "").trim()
+                    val rawUrl = obj.optString("url", "").ifBlank { obj.optString("webpage_url", "") }
+                    val id = if (VALID_VIDEO_ID_REGEX.matches(rawId)) {
+                        rawId
+                    } else {
+                        FastAudioStreamCache.extractVideoId(rawUrl)
+                    }
+                    val title = obj.optString("title", "").trim()
+                        .ifBlank { if (VALID_VIDEO_ID_REGEX.matches(id)) "Video $id" else "" }
+                    if (!isValidVideoEntry(id, title) || !seenIds.add(id)) continue
+
+                    var thumb = extractBestThumb(obj)
+                    if (thumb.isBlank() || thumb.contains("/vi_webp/")) {
+                        thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                    }
+                    tracks.add(
+                        mapOf(
+                            "id" to id,
+                            "title" to title,
+                            "thumbnail" to thumb,
+                            "url" to "https://www.youtube.com/watch?v=$id"
+                        )
+                    )
+                }
+            }
+
+            collectFlatEntries(root.optJSONArray("entries"), 0)
         } catch (e: Exception) {
-            android.util.Log.e("YtDlpRepository", "Error extrayendo playlist: ${e.message}", e)
+            android.util.Log.e("YtDlpRepository", "Error en flat-playlist fallback: ${e.message}", e)
         }
-        Pair(playlistTitle, tracks)
+        return FlatPlaylistResult(playlistTitle, flatCount, tracks)
+    }
+
+    private fun mergePlaylistTracksPreservingOrder(
+        innerTracks: List<YtEntry>,
+        flatTracks: List<YtEntry>
+    ): List<YtEntry> {
+        if (flatTracks.isEmpty()) return innerTracks
+        if (innerTracks.isEmpty()) return flatTracks
+
+        val innerById = LinkedHashMap<String, YtEntry>(innerTracks.size)
+        for (item in innerTracks) {
+            val id = item["id"]?.trim().orEmpty()
+            if (id.isNotEmpty() && !innerById.containsKey(id)) {
+                innerById[id] = item
+            }
+        }
+
+        val merged = ArrayList<YtEntry>(maxOf(innerTracks.size, flatTracks.size))
+        val mergedIds = HashSet<String>(flatTracks.size + innerTracks.size)
+
+        for (flatItem in flatTracks) {
+            val id = flatItem["id"]?.trim().orEmpty()
+            if (id.isEmpty() || !mergedIds.add(id)) continue
+            val innerItem = innerById[id]
+            if (innerItem != null) {
+                val chosenTitle = innerItem["title"]?.takeIf { it.isNotBlank() && !it.startsWith("Video ") }
+                    ?: flatItem["title"].orEmpty()
+                val chosenThumb = innerItem["thumbnail"]?.takeIf { it.isNotBlank() }
+                    ?: flatItem["thumbnail"].orEmpty()
+                merged.add(
+                    mapOf(
+                        "id" to id,
+                        "title" to chosenTitle,
+                        "thumbnail" to chosenThumb,
+                        "url" to "https://www.youtube.com/watch?v=$id"
+                    )
+                )
+            } else {
+                merged.add(flatItem)
+            }
+        }
+
+        // Si InnerTube encontró temas válidos que no estaban en flatTracks, insertarlos conservando su posición relativa.
+        for (i in innerTracks.indices) {
+            val item = innerTracks[i]
+            val id = item["id"]?.trim().orEmpty()
+            if (id.isEmpty() || id in mergedIds) continue
+
+            var insertAt = -1
+            for (prev in i - 1 downTo 0) {
+                val prevId = innerTracks[prev]["id"]?.trim().orEmpty()
+                if (prevId in mergedIds) {
+                    val idx = merged.indexOfFirst { it["id"] == prevId }
+                    if (idx >= 0) {
+                        insertAt = idx + 1
+                        break
+                    }
+                }
+            }
+            if (insertAt < 0) {
+                for (next in i + 1 until innerTracks.size) {
+                    val nextId = innerTracks[next]["id"]?.trim().orEmpty()
+                    if (nextId in mergedIds) {
+                        val idx = merged.indexOfFirst { it["id"] == nextId }
+                        if (idx >= 0) {
+                            insertAt = idx
+                            break
+                        }
+                    }
+                }
+            }
+            if (insertAt in 0..merged.size) {
+                merged.add(insertAt, item)
+            } else {
+                merged.add(item)
+            }
+            mergedIds.add(id)
+        }
+
+        return merged
     }
 
     suspend fun getStreamUrl(videoId: String): String = withContext(Dispatchers.IO) {
@@ -314,7 +495,7 @@ class YtDlpRepository(private val context: Context) {
             try {
                 ensureInitialized()
                 YtDlpConcurrencyGuard.foreground {
-                    fetchFlatEntries(playlistUrl, if (limit > 0) limit else 50, isPlaylistList = false)
+                    fetchFlatEntries(playlistUrl, limit, isPlaylistList = false)
                 }
             } catch (_: Exception) {
                 emptyList()
@@ -369,6 +550,7 @@ class YtDlpRepository(private val context: Context) {
 
     private fun fetchFlatEntries(targetUrl: String, limit: Int = 0, isPlaylistList: Boolean = false): List<YtEntry> {
         val list = mutableListOf<YtEntry>()
+        val seenIds = HashSet<String>()
         val req = YoutubeDLRequest(targetUrl).apply {
             addOption("--dump-json")
             addOption("--flat-playlist")
@@ -383,8 +565,11 @@ class YtDlpRepository(private val context: Context) {
             if (line.isBlank() || !line.startsWith("{")) continue
             try {
                 val obj = JSONObject(line)
-                val id = obj.optString("id", "")
-                val title = obj.optString("title", "Sin título")
+                val id = obj.optString("id", "").trim()
+                val title = obj.optString("title", "Sin título").trim()
+                if (id.isEmpty()) continue
+                if (!isPlaylistList && !isValidVideoEntry(id, title)) continue
+                if (!seenIds.add(id)) continue
                 var thumb = extractBestThumb(obj)
                 if (!isPlaylistList && id.length == 11 && !id.startsWith("PL") && !id.startsWith("OL")) {
                     if (thumb.isBlank() || thumb.contains("/vi_webp/")) {
@@ -392,16 +577,14 @@ class YtDlpRepository(private val context: Context) {
                     }
                 }
                 val url = obj.optString("webpage_url", "").ifBlank { obj.optString("url", "") }
-                if (id.isNotEmpty()) {
-                    list.add(
-                        mapOf(
-                            "id" to id,
-                            "title" to title,
-                            "thumbnail" to thumb,
-                            "url" to url
-                        )
+                list.add(
+                    mapOf(
+                        "id" to id,
+                        "title" to title,
+                        "thumbnail" to thumb,
+                        "url" to url
                     )
-                }
+                )
             } catch (_: Exception) {}
         }
         return list

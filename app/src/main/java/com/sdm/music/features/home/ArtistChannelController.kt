@@ -18,11 +18,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.lifecycle.LifecycleCoroutineScope
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -55,6 +58,7 @@ class ArtistChannelController(
 
     private var rootOverlay: FrameLayout? = null
     private var waveBackground: WaveMeshGradientView? = null
+    private var cavaBackground: AudioCavaBackgroundView? = null
     private var recyclerView: RecyclerView? = null
     private var activeTheme: ThemeColors? = null
     private var activeArtist: UsageStatsManager.ArtistStat? = null
@@ -84,6 +88,8 @@ class ArtistChannelController(
     private var tabLoadJob: Job? = null
     private var nextPageJob: Job? = null
     private var collectionJob: Job? = null
+    private var diffJob: Job? = null
+    private var diffGeneration: Long = 0L
 
     private var adapterRef: ChannelAdapter? = null
 
@@ -129,6 +135,18 @@ class ArtistChannelController(
         }
         waveBackground = wave
         root.addView(wave)
+
+        val cava = AudioCavaBackgroundView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            this.theme = theme
+        }
+        cavaBackground = cava
+        AudioSpectrumBus.addListener(cava)
+        root.addView(cava)
+        syncBackgroundAnimationMode()
 
         val rv = RecyclerView(context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -231,6 +249,7 @@ class ArtistChannelController(
     }
 
     fun updateTopInset(topInsetPx: Int) {
+        if (activeTopInsetPx == topInsetPx) return
         activeTopInsetPx = topInsetPx
         recyclerView?.setPadding(dp(16), topInsetPx + dp(8), dp(16), dp(20))
     }
@@ -238,6 +257,8 @@ class ArtistChannelController(
     fun applyTheme(theme: ThemeColors) {
         activeTheme = theme
         waveBackground?.theme = theme
+        cavaBackground?.theme = theme
+        syncBackgroundAnimationMode()
         val rv = recyclerView ?: return
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
@@ -246,6 +267,15 @@ class ArtistChannelController(
                 vh.applyThemeColors(theme)
             }
         }
+    }
+
+    fun syncBackgroundAnimationMode() {
+        val mode = RellyAppearanceConfig.backgroundAnimationMode
+        waveBackground?.let { w ->
+            w.visibility = if (mode == BackgroundAnimationMode.CAVA) View.GONE else View.VISIBLE
+            w.animationsEnabled = (mode == BackgroundAnimationMode.WAVES)
+        }
+        cavaBackground?.visibility = if (mode == BackgroundAnimationMode.CAVA) View.VISIBLE else View.GONE
     }
 
     fun refreshPlayingHighlight() {
@@ -275,15 +305,20 @@ class ArtistChannelController(
         tabLoadJob?.cancel()
         nextPageJob?.cancel()
         collectionJob?.cancel()
+        diffJob?.cancel()
+        diffGeneration++
         channelLoadJob = null
         tabLoadJob = null
         nextPageJob = null
         collectionJob = null
+        diffJob = null
         rootOverlay?.let { ov ->
             (ov.parent as? ViewGroup)?.removeView(ov)
         }
         rootOverlay = null
         waveBackground = null
+        cavaBackground?.let { AudioSpectrumBus.removeListener(it) }
+        cavaBackground = null
         recyclerView = null
         adapterRef = null
         activeArtist = null
@@ -461,20 +496,58 @@ class ArtistChannelController(
         rebuildRows()
 
         collectionJob = scope.launch {
-            val detail = YouTubeInnerTubeClient.fetchChannelCollectionDetail(
+            val fetchedDetail = YouTubeInnerTubeClient.fetchChannelCollectionDetail(
                 playlistIdOrUrl = playlistUrl.ifBlank { id },
                 titleHint = title,
                 coverHint = fallbackCollectionCover
             )
             if (!isCollectionMode) return@launch
             isLoadingCollectionDetail = false
-            if (detail != null) {
-                activeCollectionDetail = detail
-                if (detail.coverUrl.isNotBlank()) {
-                    collectionCoverCache[detail.id] = detail.coverUrl
-                }
+            val initialDetail: ChannelCollectionDetail = fetchedDetail ?: run {
+                rebuildRows()
+                return@launch
             }
+
+            activeCollectionDetail = initialDetail
+            if (initialDetail.coverUrl.isNotBlank()) {
+                collectionCoverCache[initialDetail.id] = initialDetail.coverUrl
+            }
+
+            val hasMore = !initialDetail.continuationToken.isNullOrBlank()
+            isLoadingMoreCollectionTracks = hasMore
             rebuildRows()
+
+            if (!hasMore) return@launch
+
+            var current: ChannelCollectionDetail = initialDetail
+            val visitedTokens = HashSet<String>()
+            var pages = current.continuationPagesLoaded
+            while (
+                isCollectionMode &&
+                activeCollectionDetail?.id == initialDetail.id &&
+                !current.continuationToken.isNullOrBlank() &&
+                pages < YouTubeInnerTubeClient.MAX_PLAYLIST_PAGES &&
+                current.tracks.size < YouTubeInnerTubeClient.MAX_PLAYLIST_TRACKS
+            ) {
+                val tok = current.continuationToken ?: break
+                if (!visitedTokens.add(tok)) break
+                val updated = YouTubeInnerTubeClient.loadNextCollectionTracksPage(current) ?: break
+                pages++
+                if (!isCollectionMode || activeCollectionDetail?.id != initialDetail.id) return@launch
+                current = updated
+                var idleWaits = 0
+                while (recyclerView?.scrollState == RecyclerView.SCROLL_STATE_DRAGGING && idleWaits < 3) {
+                    delay(50L)
+                    idleWaits++
+                }
+                if (!isCollectionMode || activeCollectionDetail?.id != initialDetail.id) return@launch
+                activeCollectionDetail = current
+                rebuildRows(preserveScroll = true)
+            }
+            if (isCollectionMode && activeCollectionDetail?.id == initialDetail.id) {
+                isLoadingMoreCollectionTracks = false
+                rebuildRows(preserveScroll = true)
+            }
         }
     }
 
@@ -543,7 +616,8 @@ class ArtistChannelController(
             when (selected) {
                 0 -> openCollectionDetail(col.id, col.title, col.thumbnailUrl, col.playlistUrl)
                 1 -> scope.launch {
-                    val detail = YouTubeInnerTubeClient.fetchChannelCollectionDetail(
+                    Toast.makeText(activity, "Cargando playlist completa...", Toast.LENGTH_SHORT).show()
+                    val detail = YouTubeInnerTubeClient.fetchChannelCollectionDetailFull(
                         col.playlistUrl,
                         col.title,
                         col.thumbnailUrl
@@ -559,7 +633,7 @@ class ArtistChannelController(
         }
     }
 
-    private fun rebuildRows(preserveScroll: Boolean = false) {
+    private fun rebuildRows(@Suppress("UNUSED_PARAMETER") preserveScroll: Boolean = false) {
         val rv = recyclerView ?: return
         val t = activeTheme ?: return
         val rows = buildDisplayRows()
@@ -569,7 +643,7 @@ class ArtistChannelController(
             adapterRef = newAdapter
             rv.adapter = newAdapter
         } else {
-            adapter.submit(rows, t, preserveScroll)
+            adapter.submit(rows, t)
         }
     }
 
@@ -578,9 +652,31 @@ class ArtistChannelController(
         val items = mutableListOf<ChannelRow>()
 
         if (isCollectionMode) {
-            items.add(ChannelRow.CollectionHero)
             val detail = activeCollectionDetail
+            val title = detail?.title?.ifBlank { fallbackCollectionTitle } ?: fallbackCollectionTitle
+            val cover = detail?.coverUrl.orEmpty().ifBlank { fallbackCollectionCover }
+            val plUrl = detail?.playlistUrl.orEmpty().ifBlank { fallbackCollectionUrl }
             val tracks = detail?.tracks.orEmpty()
+            val artistName = channelHeader?.title ?: artist.artistName
+            val subtitle = if (isLoadingCollectionDetail) {
+                "$artistName · Cargando canciones..."
+            } else {
+                listOf(artistName, detail?.subtitle.orEmpty().ifBlank { "${tracks.size} canciones" })
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+            }
+            items.add(
+                ChannelRow.CollectionHero(
+                    collectionId = detail?.id ?: fallbackCollectionUrl,
+                    title = title,
+                    subtitle = subtitle,
+                    coverUrl = cover,
+                    playlistUrl = plUrl,
+                    isLoading = isLoadingCollectionDetail,
+                    trackCount = tracks.size,
+                    hasContinuation = !detail?.continuationToken.isNullOrBlank()
+                )
+            )
             if (isLoadingCollectionDetail) {
                 items.add(ChannelRow.StatusRow("Cargando canciones..."))
             } else if (tracks.isEmpty()) {
@@ -596,7 +692,18 @@ class ArtistChannelController(
             return items
         }
 
-        items.add(ChannelRow.ChannelHero)
+        items.add(
+            ChannelRow.ChannelHero(
+                header = channelHeader,
+                artistName = artist.artistName,
+                localTrackCount = artist.tracks.size,
+                tabCount = channelTabs.size,
+                activeTabKey = activeTabKey,
+                isLocalTab = isLocalTabSelected,
+                sortKey = activePayload?.sortKey.orEmpty(),
+                sortChipCount = activePayload?.sortChips?.size ?: 0
+            )
+        )
 
         if (isInitialLoading && channelHeader == null) {
             items.add(ChannelRow.StatusRow("Cargando canal..."))
@@ -682,8 +789,28 @@ class ArtistChannelController(
     // ---- Modelos de filas ----
 
     private sealed class ChannelRow {
-        object ChannelHero : ChannelRow()
-        object CollectionHero : ChannelRow()
+        data class ChannelHero(
+            val header: ChannelHeaderInfo?,
+            val artistName: String,
+            val localTrackCount: Int,
+            val tabCount: Int,
+            val activeTabKey: ChannelTabKey,
+            val isLocalTab: Boolean,
+            val sortKey: String,
+            val sortChipCount: Int
+        ) : ChannelRow()
+
+        data class CollectionHero(
+            val collectionId: String,
+            val title: String,
+            val subtitle: String,
+            val coverUrl: String,
+            val playlistUrl: String,
+            val isLoading: Boolean,
+            val trackCount: Int,
+            val hasContinuation: Boolean
+        ) : ChannelRow()
+
         data class SectionHeader(val text: String) : ChannelRow()
         data class FeaturedVideo(val video: ChannelVideoItem) : ChannelRow()
         data class HomeShelf(val shelf: ChannelHomeShelf) : ChannelRow()
@@ -712,6 +839,7 @@ class ArtistChannelController(
         private var theme: ThemeColors
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
+        private val PAYLOAD_COLLECTION_SUBTITLE = "COLLECTION_SUBTITLE"
         private val TYPE_CHANNEL_HERO = 0
         private val TYPE_COLLECTION_HERO = 1
         private val TYPE_SECTION_HEADER = 2
@@ -725,16 +853,106 @@ class ArtistChannelController(
         private val TYPE_STATUS = 10
         private val TYPE_PAGINATION = 11
 
-        fun submit(newRows: List<ChannelRow>, newTheme: ThemeColors, preserveScroll: Boolean) {
-            val lm = recyclerView?.layoutManager as? LinearLayoutManager
-            val savedState = if (preserveScroll) lm?.onSaveInstanceState() else null
+        private fun createDiffCallback(
+            oldList: List<ChannelRow>,
+            newList: List<ChannelRow>,
+            oldTheme: ThemeColors,
+            newTheme: ThemeColors
+        ): DiffUtil.Callback = object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = oldList.size
+            override fun getNewListSize(): Int = newList.size
 
-            rows = newRows
-            theme = newTheme
-            notifyDataSetChanged()
+            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                val o = oldList[oldItemPosition]
+                val n = newList[newItemPosition]
+                return when {
+                    o is ChannelRow.ChannelHero && n is ChannelRow.ChannelHero -> true
+                    o is ChannelRow.CollectionHero && n is ChannelRow.CollectionHero -> o.collectionId == n.collectionId
+                    o is ChannelRow.SectionHeader && n is ChannelRow.SectionHeader -> o.text == n.text
+                    o is ChannelRow.FeaturedVideo && n is ChannelRow.FeaturedVideo -> o.video.id == n.video.id
+                    o is ChannelRow.HomeShelf && n is ChannelRow.HomeShelf ->
+                        o.shelf.title == n.shelf.title && o.shelf.playlistId == n.shelf.playlistId
+                    o is ChannelRow.VideoItem && n is ChannelRow.VideoItem -> o.video.id == n.video.id
+                    o is ChannelRow.ReleasePair && n is ChannelRow.ReleasePair ->
+                        o.left.id == n.left.id && o.right?.id == n.right?.id
+                    o is ChannelRow.PlaylistItem && n is ChannelRow.PlaylistItem -> o.collection.id == n.collection.id
+                    o is ChannelRow.LocalTrack && n is ChannelRow.LocalTrack -> o.file.absolutePath == n.file.absolutePath
+                    o is ChannelRow.CollectionTrack && n is ChannelRow.CollectionTrack -> o.video.id == n.video.id
+                    o is ChannelRow.StatusRow && n is ChannelRow.StatusRow -> true
+                    o is ChannelRow.PaginationLoading && n is ChannelRow.PaginationLoading -> true
+                    else -> false
+                }
+            }
 
-            if (savedState != null) {
-                lm?.onRestoreInstanceState(savedState)
+            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                if (oldTheme != newTheme) return false
+                val o = oldList[oldItemPosition]
+                val n = newList[newItemPosition]
+                return when {
+                    o is ChannelRow.VideoItem && n is ChannelRow.VideoItem ->
+                        o.video == n.video &&
+                            o.index == n.index &&
+                            (o.index == 0) == (n.index == 0) &&
+                            (o.index == o.count - 1) == (n.index == n.count - 1)
+                    o is ChannelRow.CollectionTrack && n is ChannelRow.CollectionTrack ->
+                        o.video == n.video &&
+                            o.index == n.index &&
+                            (o.index == 0) == (n.index == 0) &&
+                            (o.index == o.count - 1) == (n.index == n.count - 1)
+                    o is ChannelRow.PlaylistItem && n is ChannelRow.PlaylistItem ->
+                        o.collection == n.collection &&
+                            o.index == n.index &&
+                            (o.index == 0) == (n.index == 0) &&
+                            (o.index == o.count - 1) == (n.index == n.count - 1)
+                    o is ChannelRow.LocalTrack && n is ChannelRow.LocalTrack ->
+                        o.file.absolutePath == n.file.absolutePath &&
+                            o.index == n.index &&
+                            (o.index == 0) == (n.index == 0) &&
+                            (o.index == o.count - 1) == (n.index == n.count - 1)
+                    else -> o == n
+                }
+            }
+
+            override fun getChangePayload(oldItemPosition: Int, newItemPosition: Int): Any? {
+                if (oldTheme != newTheme) return null
+                val o = oldList[oldItemPosition]
+                val n = newList[newItemPosition]
+                if (o is ChannelRow.CollectionHero && n is ChannelRow.CollectionHero &&
+                    o.title == n.title &&
+                    o.coverUrl == n.coverUrl &&
+                    o.playlistUrl == n.playlistUrl &&
+                    o.isLoading == n.isLoading
+                ) {
+                    return PAYLOAD_COLLECTION_SUBTITLE
+                }
+                return null
+            }
+        }
+
+        fun submit(newRows: List<ChannelRow>, newTheme: ThemeColors) {
+            diffJob?.cancel()
+            val gen = ++diffGeneration
+            val oldRows = rows
+            val oldTheme = theme
+
+            if (oldRows.size + newRows.size <= 80) {
+                val result = DiffUtil.calculateDiff(createDiffCallback(oldRows, newRows, oldTheme, newTheme), false)
+                rows = newRows
+                theme = newTheme
+                result.dispatchUpdatesTo(this)
+                return
+            }
+
+            diffJob = scope.launch(Dispatchers.Default) {
+                val result = DiffUtil.calculateDiff(createDiffCallback(oldRows, newRows, oldTheme, newTheme), false)
+                withContext(Dispatchers.Main) {
+                    if (gen != diffGeneration || adapterRef !== this@ChannelAdapter || rootOverlay == null) {
+                        return@withContext
+                    }
+                    rows = newRows
+                    theme = newTheme
+                    result.dispatchUpdatesTo(this@ChannelAdapter)
+                }
             }
         }
 
@@ -776,10 +994,19 @@ class ArtistChannelController(
             else -> createPaginationVH()
         }
 
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+            val row = rows[position]
+            if (row is ChannelRow.CollectionHero && payloads.contains(PAYLOAD_COLLECTION_SUBTITLE)) {
+                (holder as CollectionHeroVH).bindSubtitleOnly(row)
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
+        }
+
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             when (val row = rows[position]) {
                 is ChannelRow.ChannelHero -> (holder as ChannelHeroVH).bind(theme)
-                is ChannelRow.CollectionHero -> (holder as CollectionHeroVH).bind(theme)
+                is ChannelRow.CollectionHero -> (holder as CollectionHeroVH).bind(row, theme)
                 is ChannelRow.SectionHeader -> (holder as SectionHeaderVH).bind(row.text, theme)
                 is ChannelRow.FeaturedVideo -> (holder as FeaturedVideoVH).bind(row.video, theme)
                 is ChannelRow.HomeShelf -> (holder as HomeShelfVH).bind(row.shelf, theme)
@@ -1614,23 +1841,18 @@ class ArtistChannelController(
             private val playBtn: TextView = box.findViewWithTag("pl_play_btn")
             private val downloadBtn: TextView = box.findViewWithTag("pl_download_btn")
 
-            fun bind(t: ThemeColors) {
-                val detail = activeCollectionDetail
-                val title = detail?.title?.ifBlank { fallbackCollectionTitle } ?: fallbackCollectionTitle
-                val cover = detail?.coverUrl.orEmpty().ifBlank { fallbackCollectionCover }
-                val plUrl = detail?.playlistUrl.orEmpty().ifBlank { fallbackCollectionUrl }
-                val tracks = detail?.tracks.orEmpty()
-                val artistName = channelHeader?.title ?: activeArtist?.artistName.orEmpty()
+            fun bindSubtitleOnly(row: ChannelRow.CollectionHero) {
+                subTv.text = row.subtitle
+            }
+
+            fun bind(row: ChannelRow.CollectionHero, t: ThemeColors) {
+                val title = row.title
+                val cover = row.coverUrl
+                val plUrl = row.playlistUrl
 
                 backBtn.setOnClickListener { handleBackPressed() }
                 titleTv.text = title
-                subTv.text = if (isLoadingCollectionDetail) {
-                    "$artistName · Cargando canciones..."
-                } else {
-                    listOf(artistName, detail?.subtitle.orEmpty().ifBlank { "${tracks.size} canciones" })
-                        .filter { it.isNotBlank() }
-                        .joinToString(" · ")
-                }
+                subTv.text = row.subtitle
 
                 coverImg.setBackgroundColor(m3ChipBg(t, active = false))
                 if (cover.isNotBlank()) {
@@ -1640,7 +1862,29 @@ class ArtistChannelController(
                 }
 
                 playBtn.setOnClickListener {
-                    if (tracks.isNotEmpty()) playChannelVideosQueue(tracks, 0, title)
+                    val currentDetail = activeCollectionDetail
+                    val currentTracks = currentDetail?.tracks.orEmpty()
+                    if (currentDetail != null && !currentDetail.continuationToken.isNullOrBlank()) {
+                        Toast.makeText(context, "Cargando playlist completa...", Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            val full = YouTubeInnerTubeClient.fetchChannelCollectionDetailFull(
+                                playlistIdOrUrl = plUrl.ifBlank { currentDetail.id },
+                                titleHint = title,
+                                coverHint = cover
+                            )
+                            val finalTracks = full?.tracks?.takeIf { it.isNotEmpty() } ?: currentTracks
+                            if (full != null && isCollectionMode && activeCollectionDetail?.id == currentDetail.id) {
+                                activeCollectionDetail = full
+                                isLoadingMoreCollectionTracks = false
+                                rebuildRows(preserveScroll = true)
+                            }
+                            if (finalTracks.isNotEmpty()) {
+                                playChannelVideosQueue(finalTracks, 0, full?.title ?: title)
+                            }
+                        }
+                    } else if (currentTracks.isNotEmpty()) {
+                        playChannelVideosQueue(currentTracks, 0, title)
+                    }
                 }
                 downloadBtn.setOnClickListener {
                     if (plUrl.isNotBlank()) onDownloadPlaylistUrl(plUrl)
@@ -1906,23 +2150,20 @@ class ArtistChannelController(
             private var rowCount = 1
 
             fun bindChannelVideo(video: ChannelVideoItem, idx: Int, total: Int, t: ThemeColors) {
-                val queue = activePayload?.videos.orEmpty()
                 val label = channelHeader?.title ?: activeArtist?.artistName.orEmpty()
-                bindCommon(video, idx, total, queue, label, t)
+                bindCommon(video, idx, total, label, t)
             }
 
             fun bindCollectionTrack(video: ChannelVideoItem, idx: Int, total: Int, t: ThemeColors) {
                 val detail = activeCollectionDetail
-                val queue = detail?.tracks.orEmpty()
                 val label = detail?.title?.ifBlank { fallbackCollectionTitle } ?: fallbackCollectionTitle
-                bindCommon(video, idx, total, queue, label, t)
+                bindCommon(video, idx, total, label, t)
             }
 
             private fun bindCommon(
                 video: ChannelVideoItem,
                 idx: Int,
                 total: Int,
-                queue: List<ChannelVideoItem>,
                 label: String,
                 t: ThemeColors
             ) {
@@ -1940,8 +2181,24 @@ class ArtistChannelController(
                 thumb.setBackgroundColor(m3ChipBg(t, active = false))
                 loadImageAsync(video.thumbnailUrl, thumb, videoIdFallback = video.id, targetMaxPx = 420)
 
-                row.setOnClickListener { playChannelVideosQueue(queue, idx, label) }
-                moreBtn.setOnClickListener { showVideoOptionsDialog(video, queue, idx, label) }
+                row.setOnClickListener {
+                    val liveQueue = if (showNumber) activeCollectionDetail?.tracks.orEmpty() else activePayload?.videos.orEmpty()
+                    val liveLabel = if (showNumber) {
+                        activeCollectionDetail?.title?.ifBlank { fallbackCollectionTitle } ?: fallbackCollectionTitle
+                    } else {
+                        channelHeader?.title ?: activeArtist?.artistName.orEmpty()
+                    }
+                    playChannelVideosQueue(liveQueue, rowPos, liveLabel)
+                }
+                moreBtn.setOnClickListener {
+                    val liveQueue = if (showNumber) activeCollectionDetail?.tracks.orEmpty() else activePayload?.videos.orEmpty()
+                    val liveLabel = if (showNumber) {
+                        activeCollectionDetail?.title?.ifBlank { fallbackCollectionTitle } ?: fallbackCollectionTitle
+                    } else {
+                        channelHeader?.title ?: activeArtist?.artistName.orEmpty()
+                    }
+                    showVideoOptionsDialog(video, liveQueue, rowPos, liveLabel)
+                }
                 applyThemeColors(t)
             }
 

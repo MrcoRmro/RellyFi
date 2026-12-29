@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -26,6 +27,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var fypJob: Job? = null
     private var lastFypKey: String = ""
+    private var localMusicRefreshJob: Job? = null
+    private var debouncedMusicRefreshJob: Job? = null
 
     private val _fypHeaderLabel = MutableStateFlow("Canciones recomendadas")
     val fypHeaderLabel: StateFlow<String> = _fypHeaderLabel
@@ -226,7 +229,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadLocalMusic() {
-        viewModelScope.launch(Dispatchers.IO) { _playlists.value = musicRepo.getPlaylists() }
+        debouncedMusicRefreshJob?.cancel()
+        debouncedMusicRefreshJob = null
+        localMusicRefreshJob?.cancel()
+        localMusicRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            _playlists.value = musicRepo.getPlaylists()
+        }
+    }
+
+    /**
+     * Escanea la biblioteca local en Dispatchers.IO con debounce suave para evitar
+     * re-escaneos repetidos en bucle mientras se descargan colas largas.
+     */
+    fun requestDebouncedLocalMusicRefresh(delayMs: Long = 1800L) {
+        if (debouncedMusicRefreshJob?.isActive == true) return
+        debouncedMusicRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            val scanned = musicRepo.getPlaylists()
+            _playlists.value = scanned
+        }
     }
 
     fun toggleLike(path: String): Boolean {
@@ -375,11 +396,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val singleDownloadMutex = kotlinx.coroutines.sync.Mutex()
 
     // --- MOTOR DE DESCARGA SIMPLE (1x1) ---
-    private suspend fun executeSingleDownload(url: String, playlistName: String, progressJobId: Long) {
+    private suspend fun executeSingleDownload(
+        url: String,
+        playlistName: String,
+        progressJobId: Long,
+        titleHint: String? = null
+    ) {
         try {
             MiApp.awaitReady()
             val app = getApplication<Application>()
-            val destFolder = File(app.getExternalFilesDir(null), "Base-Musica/$playlistName")
+            val destFolder = File(MusicRepository.getBaseMusicFolder(app), playlistName)
             if (!destFolder.exists()) destFolder.mkdirs()
 
             // Descargar portada liviana (.jpg) en paralelo por HTTP directo (sin FFmpeg ni demorar el audio).
@@ -387,8 +413,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 CoverArtManager.fetchThumbnailBytes(url)
             }
 
-            LrcManager.saveVideoSourceForSong(app, url, "", url)
-            saveRellySourceUrl(url)
+            LrcManager.saveVideoSourceForSong(app, url, titleHint.orEmpty(), url)
+            saveRellySourceUrl(url, titleHint)
 
             val result = FastAudioDownloadEngine.downloadAudioTrack(
                 context = app,
@@ -396,17 +422,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 destFolder = destFolder,
                 tag = "SingleTrack",
                 folderName = playlistName,
+                titleHint = titleHint,
                 progressSource = RellyDownloadProgressBus.Source.SINGLE,
                 progressJobId = progressJobId
             )
 
-            val targetAudio = result.audioFile
+            val targetAudio = result.audioFile?.takeIf { MusicRepository.isValidAudioDiskFile(it) }
             if (targetAudio != null) {
+                val vid = FastAudioStreamCache.extractVideoId(url)
+                if (vid.isNotBlank()) {
+                    MusicRepository.recordDownloadedTrackId(destFolder, vid, targetAudio.name)
+                }
                 LyricsRepository.prefetchLyricsForDownloadAsync(
                     context = app,
                     targetAudioFile = targetAudio,
                     videoUrl = url,
-                    titleHint = targetAudio.nameWithoutExtension
+                    titleHint = titleHint?.takeIf { it.isNotBlank() } ?: targetAudio.nameWithoutExtension
                 )
             }
             if (targetAudio != null && CoverArtManager.findSidecarCover(targetAudio) == null) {
@@ -441,14 +472,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadSingleTrack(url: String, playlistName: String, onResult: (Boolean) -> Unit) {
+    fun downloadSingleTrack(url: String, playlistName: String, onResult: (Boolean) -> Unit) =
+        downloadSingleTrack(url, playlistName, null, onResult)
+
+    fun downloadSingleTrack(
+        url: String,
+        playlistName: String,
+        titleHint: String? = null,
+        onResult: (Boolean) -> Unit
+    ) {
         val jobId = RellyDownloadProgressBus.beginJob(RellyDownloadProgressBus.Source.SINGLE, playlistName)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 singleDownloadMutex.lock()
                 try {
                     YtDlpConcurrencyGuard.downloadForeground {
-                        executeSingleDownload(url, playlistName, jobId)
+                        executeSingleDownload(url, playlistName, jobId, titleHint)
                     }
                 } finally {
                     singleDownloadMutex.unlock()
@@ -471,7 +510,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                withContext(Dispatchers.Main) { onStatus?.invoke("Leyendo lista de canciones...") }
+                withContext(Dispatchers.Main) { onStatus?.invoke("Resolviendo todas las páginas de la playlist...") }
 
                 val (playlistTitle, tracks) = ytRepo.extractPlaylistTracks(playlistUrl)
 
@@ -480,22 +519,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                val finalFolderName = if (!folderName.isNullOrBlank()) folderName.trim() else playlistTitle.replace("/", "_").trim()
+                val rawFolder = if (!folderName.isNullOrBlank()) folderName.trim() else playlistTitle
+                val finalFolderName = rawFolder
+                    .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
+                    .trim()
+                    .ifBlank { "Playlist Descargada" }
 
-                val entities = tracks.map { track ->
-                    val vid = track["id"] ?: ""
-                    DownloadItemEntity(
-                        playlistName = finalFolderName,
-                        playlistUrl = playlistUrl,
-                        videoId = vid,
-                        videoUrl = "https://www.youtube.com/watch?v=$vid",
-                        title = track["title"] ?: "Canción",
-                        thumbnail = track["thumbnail"] ?: "",
-                        status = "PENDIENTE"
-                    )
+                val alreadyActiveIds = downloadDao.getActiveVideoIdsForPlaylist(finalFolderName).toHashSet()
+                val entities = withContext(Dispatchers.Default) {
+                    val seenIds = HashSet<String>(tracks.size)
+                    tracks.mapNotNull { track ->
+                        val vid = track["id"]?.trim().orEmpty()
+                        val title = track["title"]?.trim().orEmpty()
+                        if (!YtDlpRepository.isValidVideoEntry(vid, title)) return@mapNotNull null
+                        if (!seenIds.add(vid) || vid in alreadyActiveIds) return@mapNotNull null
+                        DownloadItemEntity(
+                            playlistName = finalFolderName,
+                            playlistUrl = playlistUrl,
+                            videoId = vid,
+                            videoUrl = "https://www.youtube.com/watch?v=$vid",
+                            title = title,
+                            thumbnail = track["thumbnail"].orEmpty(),
+                            status = "PENDIENTE"
+                        )
+                    }
                 }
 
-                downloadDao.insertAll(entities)
+                if (entities.isEmpty()) {
+                    val msg = if (alreadyActiveIds.isNotEmpty()) {
+                        "Estas canciones ya están en la cola de descarga"
+                    } else {
+                        "No se encontraron canciones válidas en la playlist"
+                    }
+                    withContext(Dispatchers.Main) { onFinished?.invoke(0, msg) }
+                    return@launch
+                }
+
+                // Inserción atómica en lote (@Transaction) en Dispatchers.IO para disparar una sola actualización de observadores.
+                downloadDao.insertPlaylistBatch(entities, clearFinishedIfIdle = true)
                 PlaylistDownloadWorker.enqueueWork(getApplication())
 
                 withContext(Dispatchers.Main) {

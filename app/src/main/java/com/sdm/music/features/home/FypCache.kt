@@ -48,45 +48,90 @@ data class DownloadItemEntity(
 
 // ---- DAO DE DESCARGAS ----
 @Dao
-interface DownloadDao {
+abstract class DownloadDao {
     @Query("SELECT * FROM download_queue WHERE status = 'PENDIENTE' ORDER BY id ASC LIMIT 1")
-    suspend fun getNextPending(): DownloadItemEntity?
+    abstract suspend fun getNextPending(): DownloadItemEntity?
+
+    @Query("SELECT * FROM download_queue WHERE status = 'PENDIENTE' ORDER BY id ASC LIMIT :limit")
+    abstract suspend fun getNextPendingBatch(limit: Int = 50): List<DownloadItemEntity>
 
     @Query("SELECT * FROM download_queue WHERE status = 'DESCARGANDO' LIMIT 1")
-    suspend fun getCurrentlyDownloading(): DownloadItemEntity?
+    abstract suspend fun getCurrentlyDownloading(): DownloadItemEntity?
 
     @Query("SELECT * FROM download_queue ORDER BY id ASC")
-    fun getAllFlow(): Flow<List<DownloadItemEntity>>
+    abstract fun getAllFlow(): Flow<List<DownloadItemEntity>>
 
     @Query("SELECT COUNT(*) FROM download_queue WHERE status IN ('PENDIENTE', 'DESCARGANDO')")
-    fun getPendingCountFlow(): Flow<Int>
+    abstract fun getPendingCountFlow(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM download_queue WHERE status IN ('PENDIENTE', 'DESCARGANDO')")
+    abstract suspend fun getPendingCountSync(): Int
 
     @Query("SELECT COUNT(*) FROM download_queue WHERE status = 'COMPLETADA'")
-    fun getCompletedCountFlow(): Flow<Int>
+    abstract fun getCompletedCountFlow(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM download_queue WHERE status = 'COMPLETADA'")
+    abstract suspend fun getCompletedCountSync(): Int
+
+    @Query("SELECT COUNT(*) FROM download_queue WHERE status = 'FALLIDA'")
+    abstract suspend fun getFailedCountSync(): Int
+
+    @Query("SELECT COUNT(*) FROM download_queue WHERE status IN ('COMPLETADA', 'FALLIDA')")
+    abstract suspend fun getFinishedCount(): Int
 
     @Query("SELECT COUNT(*) FROM download_queue")
-    suspend fun getTotalCount(): Int
+    abstract suspend fun getTotalCount(): Int
+
+    @Query("SELECT videoId FROM download_queue WHERE playlistName = :playlistName AND status IN ('PENDIENTE', 'DESCARGANDO')")
+    abstract suspend fun getActiveVideoIdsForPlaylist(playlistName: String): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAll(items: List<DownloadItemEntity>)
+    abstract suspend fun insertAll(items: List<DownloadItemEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(item: DownloadItemEntity)
+    abstract suspend fun insert(item: DownloadItemEntity)
 
     @Update
-    suspend fun update(item: DownloadItemEntity)
+    abstract suspend fun update(item: DownloadItemEntity)
 
     @Query("UPDATE download_queue SET status = :status WHERE id = :id")
-    suspend fun updateStatus(id: Int, status: String)
+    abstract suspend fun updateStatus(id: Int, status: String)
+
+    @Query("UPDATE download_queue SET status = 'COMPLETADA' WHERE id IN (:ids)")
+    abstract suspend fun markCompletedByIds(ids: List<Int>)
+
+    @Transaction
+    open suspend fun insertPlaylistBatch(
+        items: List<DownloadItemEntity>,
+        clearFinishedIfIdle: Boolean = true
+    ) {
+        if (clearFinishedIfIdle && getPendingCountSync() == 0) {
+            clearFinished()
+        }
+        if (items.isNotEmpty()) {
+            insertAll(items)
+        }
+    }
+
+    @Transaction
+    open suspend fun markCompletedBatch(ids: List<Int>) {
+        if (ids.isEmpty()) return
+        for (chunk in ids.chunked(500)) {
+            markCompletedByIds(chunk)
+        }
+    }
 
     @Query("UPDATE download_queue SET status = 'PENDIENTE' WHERE status = 'DESCARGANDO'")
-    suspend fun resetDownloadingToPending()
+    abstract suspend fun resetDownloadingToPending()
 
     @Query("DELETE FROM download_queue WHERE status = 'COMPLETADA'")
-    suspend fun deleteCompleted()
+    abstract suspend fun deleteCompleted()
+
+    @Query("DELETE FROM download_queue WHERE status IN ('COMPLETADA', 'FALLIDA')")
+    abstract suspend fun clearFinished()
 
     @Query("DELETE FROM download_queue")
-    suspend fun clearAll()
+    abstract suspend fun clearAll()
 }
 
 // ---- DATABASE ----

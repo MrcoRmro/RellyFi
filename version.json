@@ -1,8 +1,8 @@
 {
-  "version": "4.0.1",
-  "versionCode": 6,
-  "tag": "v4.0.1",
-  "releaseUrl": "https://github.com/MrcoRmro/RellyFi/releases/tag/v4.0.1",
-  "apkUrl": "https://github.com/MrcoRmro/RellyFi/releases/download/v4.0.1/RellyFi.v4.0.1.apk",
-  "notes": "• Selector de playlist de favoritos predeterminada (sin crear \"Mi favs\" vacía)\n• Fondo del reproductor adaptado con elegancia a los colores del tema activo"
+  "version": "4.1.0",
+  "versionCode": 7,
+  "tag": "v4.1.0",
+  "releaseUrl": "https://github.com/MrcoRmro/RellyFi/releases/tag/v4.1.0",
+  "apkUrl": "https://github.com/MrcoRmro/RellyFi/releases/download/v4.1.0/RellyFi-4.1.0-universal.apk",
+  "notes": "• Creador de tema personalizado: elegí tus propios 2 colores base desde Ajustes → Tema visual\n• Control de opacidad en vivo: ajustá la transparencia de los contenedores con deslizamiento fluido\n• Nueva sección Animaciones: nuevas ondas fluidas reactivas al sonido y control para activar/desactivar el giro del vinilo\n• Ecualizador y Bass Boost: ecualizador nativo integrado con presets rápidos y ajuste por bandas\n• Descarga rápida desde el reproductor: botón en un toque para guardar canciones en streaming directo a Recientes\n• Playlists grandes mejoradas: detección completa en playlists de 400+ canciones y mayor fluidez sin tirones"
 }

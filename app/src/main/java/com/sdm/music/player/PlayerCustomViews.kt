@@ -117,6 +117,16 @@ class SwipePagingScrollView(context: Context) : HorizontalScrollView(context) {
 class VinylDiskView(context: Context) : View(context) {
     var bitmap: Bitmap? = null; set(value) { field = value; invalidate() }
     var isSpinning = false
+    var spinEnabled: Boolean = RellyAppearanceConfig.vinylSpinEnabled
+        set(value) {
+            if (field != value) {
+                field = value
+                if (!value) {
+                    spinRotation = 0f
+                }
+                invalidate()
+            }
+        }
     var isDarkTheme = true
         set(value) {
             if (field != value) {
@@ -189,7 +199,9 @@ class VinylDiskView(context: Context) : View(context) {
             var needsRedraw = false
             val twoPi = (kotlin.math.PI * 2.0).toFloat()
             if (isSpinning) {
-                spinRotation = (spinRotation + 0.55f) % 360f
+                if (spinEnabled) {
+                    spinRotation = (spinRotation + 0.55f) % 360f
+                }
                 sweepAngle = (sweepAngle + 0.9f) % 360f
                 val boost = 1f + beatPulse * 1.45f + midPulse * 0.85f
                 wavePhase1 = (wavePhase1 + 0.042f * boost) % twoPi
